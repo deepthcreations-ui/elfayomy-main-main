@@ -233,11 +233,7 @@ fun AppContent(
     val user = currentUser
     val context = LocalContext.current
     var showIntro by remember(context) {
-        mutableStateOf(
-            user == null && !context
-                .getSharedPreferences(APP_UI_PREFERENCES, Context.MODE_PRIVATE)
-                .getBoolean(INTRO_COMPLETED_KEY, false)
-        )
+        mutableStateOf(user == null)
     }
     val finishIntro = {
         context.getSharedPreferences(APP_UI_PREFERENCES, Context.MODE_PRIVATE)
@@ -428,7 +424,10 @@ private fun AuthenticatedShuttleRoot(
     val driverMapRecenterTrigger by viewModel.driverMapRecenterTrigger.collectAsStateWithLifecycle()
     val activeRideMessages by viewModel.activeRideMessagesState.collectAsStateWithLifecycle()
     val unreadChatCount by viewModel.unreadChatCountState.collectAsStateWithLifecycle()
+    val chatError by viewModel.chatErrorState.collectAsStateWithLifecycle()
+    val isSendingChat by viewModel.isSendingChatMessageState.collectAsStateWithLifecycle()
     val ridePendingRating by viewModel.ridePendingRating.collectAsStateWithLifecycle()
+    val deviceLockState by viewModel.deviceLockState.collectAsStateWithLifecycle()
     var pendingEnableDriverTracking by rememberSaveable { mutableStateOf(false) }
     var permissionHelpText by remember { mutableStateOf<String?>(null) }
 
@@ -446,6 +445,7 @@ private fun AuthenticatedShuttleRoot(
     var activeRecordingAutoStarted by remember { mutableStateOf(false) }
 
     LaunchedEffect(user.uid) {
+        viewModel.verifyDeviceBinding()
         viewModel.retryPendingSafetyUploads(audioRecorder)
     }
 
@@ -760,13 +760,23 @@ private fun AuthenticatedShuttleRoot(
 
     LaunchedEffect(viewModel) {
         viewModel.rideAlertEvents.collect { (title, body) ->
-            ShuttleNotificationHelper.showRideNotification(
-                context = context,
-                notificationId = (System.currentTimeMillis() % 100000L).toInt(),
-                title = title,
-                body = body
-            )
-            viewModel.showToast(title)
+            val notifId = (System.currentTimeMillis() % 100000L).toInt()
+            if (title.startsWith("رسالة جديدة")) {
+                ShuttleNotificationHelper.showChatNotification(
+                    context = context,
+                    notificationId = notifId,
+                    title = title,
+                    body = body
+                )
+            } else {
+                ShuttleNotificationHelper.showRideNotification(
+                    context = context,
+                    notificationId = notifId,
+                    title = title,
+                    body = body
+                )
+            }
+            viewModel.showToast(if (body.isNotBlank() && title.startsWith("رسالة جديدة")) "$title: $body" else title)
         }
     }
 
@@ -860,9 +870,10 @@ private fun AuthenticatedShuttleRoot(
         }
     }
 
+    val hasEmailIdentity = !user.email.isNullOrBlank() || !profile?.email.isNullOrBlank()
     val needsOnboarding = profile != null &&
-        ((profile.phoneNumber.isNullOrBlank() && !profile.phoneVerified) ||
-            profile.displayName.isBlank()) &&
+        (profile.displayName.isBlank() ||
+            (profile.phoneNumber.isNullOrBlank() && !profile.phoneVerified && !hasEmailIdentity)) &&
         !bookingState.onboardingDismissedThisSession
 
     val navController = rememberNavController()
@@ -909,7 +920,18 @@ private fun AuthenticatedShuttleRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(ShuttleTheme.colors.appBackground)) {
-        if (profileState is UiState.Loading && profile == null) {
+        val lockState = deviceLockState
+        if (lockState is com.example.data.auth.DeviceLockState.Locked) {
+            com.example.ui.screens.DeviceLockedScreen(
+                identifier = lockState.email,
+                lockedDeviceLabel = lockState.boundDeviceLabel,
+                lockedAtMillis = lockState.boundAt,
+                isChecking = false,
+                errorMessage = null,
+                onRetryVerify = { viewModel.verifyDeviceBinding() },
+                onSignOut = { signOut(credentialManager = credentialManager, scope = scope) }
+            )
+        } else if (lockState is com.example.data.auth.DeviceLockState.Checking || (profileState is UiState.Loading && profile == null)) {
             Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                 CircularProgressIndicator(color = ShuttleTheme.colors.accentBlue)
             }
@@ -941,6 +963,7 @@ private fun AuthenticatedShuttleRoot(
                 startDestination = ShuttleRoutes.MAP
             ) {
                 composable(ShuttleRoutes.MAP) {
+                    LaunchedEffect(Unit) { viewModel.setChatPortalRole(isDriver = false) }
                     MainMapScreen(
                         bookingState = bookingState,
                         fleetCars = fleetCars,
@@ -1022,7 +1045,11 @@ private fun AuthenticatedShuttleRoot(
                         onSendChatMessage = { ride, text ->
                             viewModel.sendRideMessage(ride, isDriver = false, text = text)
                         },
-                        onChatSheetOpenChange = viewModel::setChatSheetOpen
+                        onChatSheetOpenChange = viewModel::setChatSheetOpen,
+                        chatError = chatError,
+                        isSendingChat = isSendingChat,
+                        onRetryChat = viewModel::retryChatStream,
+                        onDismissChatError = viewModel::clearChatError
                     )
                 }
 
@@ -1141,10 +1168,30 @@ private fun AuthenticatedShuttleRoot(
                             viewModel.setDriverOnline(enabled)
                         }
                     }
-                    if (existingApp?.status == "approved") {
+                    val isApprovedDriver = existingApp?.status == "approved" ||
+                        driverProfile?.verificationStatus == "approved"
+                    val resolvedApprovedApplication = existingApp ?: driverProfile?.takeIf {
+                        it.verificationStatus == "approved"
+                    }?.let { prof ->
+                        com.example.data.model.DriverApplication(
+                            id = "current",
+                            userId = user.uid,
+                            firstName = prof.fullName,
+                            phoneNumber = prof.phoneNumber,
+                            email = prof.email,
+                            plateNumber = prof.plateNumber,
+                            fleetNumber = prof.carNumber,
+                            vehicleModel = prof.vehicleModel,
+                            vehicleColor = prof.vehicleColor,
+                            status = "approved",
+                            approvedAt = prof.approvedAt
+                        )
+                    }
+                    if (isApprovedDriver && resolvedApprovedApplication != null) {
+                        LaunchedEffect(Unit) { viewModel.setChatPortalRole(isDriver = true) }
                         val scope = rememberCoroutineScope()
                         DriverPortalScreen(
-                            application = existingApp,
+                            application = resolvedApprovedApplication,
                             driverProfile = driverProfile,
                             fleetDrivers = fleetDrivers,
                             fleetCars = fleetCars,
@@ -1206,7 +1253,11 @@ private fun AuthenticatedShuttleRoot(
                             onSendChatMessage = { ride, text ->
                                 viewModel.sendRideMessage(ride, isDriver = true, text = text)
                             },
-                            onChatSheetOpenChange = viewModel::setChatSheetOpen
+                            onChatSheetOpenChange = viewModel::setChatSheetOpen,
+                            chatError = chatError,
+                            isSendingChat = isSendingChat,
+                            onRetryChat = viewModel::retryChatStream,
+                            onDismissChatError = viewModel::clearChatError
                         )
                     } else {
                         DriverOnboardingScreen(
@@ -1253,6 +1304,8 @@ private fun AuthenticatedShuttleRoot(
                     }
                     val applications by viewModel.adminApplicationsState.collectAsStateWithLifecycle()
                     val applicationsError by viewModel.adminApplicationsErrorState.collectAsStateWithLifecycle()
+                    val adminFleetDrivers by viewModel.adminFleetDriversState.collectAsStateWithLifecycle()
+                    val adminUsers by viewModel.allUsersForAdminState.collectAsStateWithLifecycle()
                     val recordings by viewModel.adminSafetyRecordingsState.collectAsStateWithLifecycle()
                     val recordingsError by viewModel.adminSafetyRecordingsErrorState.collectAsStateWithLifecycle()
                     val adminRatings by viewModel.adminRatingsState.collectAsStateWithLifecycle()
@@ -1342,7 +1395,8 @@ private fun AuthenticatedShuttleRoot(
                         applications = applications,
                         vehicleRequests = adminVehicleRequests,
                         applicationsError = applicationsError,
-                        fleetDrivers = fleetDrivers,
+                        fleetDrivers = adminFleetDrivers.ifEmpty { fleetDrivers },
+                        users = adminUsers,
                         safetyRecordings = recordings,
                         safetyRecordingsError = recordingsError,
                         rideRatings = adminRatings,
@@ -1358,6 +1412,9 @@ private fun AuthenticatedShuttleRoot(
                         onReviewDriverVehicle = { vehicle, approve, reason -> viewModel.adminReviewDriverVehicle(vehicle, approve, reason) },
                         onUpdateTariff = { item, newFare -> viewModel.adminUpdateTariff(item, newFare) },
                         onUpdateDriverGoals = { settings -> viewModel.updateDriverGoalSettings(settings) },
+                        onUnlockUserDevice = { profileTarget -> viewModel.adminUnlockUserDevice(profileTarget) },
+                        onDeleteAllSafetyRecordings = { viewModel.deleteAllSafetyAudioRecordings() },
+                        onRetryRatings = { viewModel.retryAdminRatings() },
                         onBack = { navController.popBackStack() }
                     )
                 }

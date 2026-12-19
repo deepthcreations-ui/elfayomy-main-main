@@ -1,6 +1,6 @@
 const { onRequest } = require("firebase-functions/v2/https");
 const { onCall, HttpsError } = require("firebase-functions/v2/https");
-const { onDocumentUpdated } = require("firebase-functions/v2/firestore");
+const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const admin = require("firebase-admin");
 
 admin.initializeApp();
@@ -73,18 +73,21 @@ exports.linkExistingDriver = onRequest({ region: "europe-west1" }, async (req, r
 
   const uid = decoded.uid;
   const verifiedPhone = decoded.phone_number;
-  if (!verifiedPhone) {
+  const verifiedEmail = decoded.email_verified === true && typeof decoded.email === "string"
+    ? decoded.email.trim().toLowerCase()
+    : "";
+  if (!verifiedPhone && !verifiedEmail) {
     res.status(403).json({
       ok: false,
-      code: "PHONE_NOT_VERIFIED",
-      message: "يجب إثبات ملكية رقم الهاتف عبر رمز التحقق أولاً.",
+      code: "AUTH_NOT_VERIFIED",
+      message: "يجب إثبات ملكية رقم الهاتف أو البريد الإلكتروني أولاً.",
     });
     return;
   }
 
-  const variants = normalizeEgyptianPhoneVariants(verifiedPhone);
-  const maskedPhone = maskPhone(verifiedPhone);
-  if (variants.length === 0) {
+  const variants = verifiedPhone ? normalizeEgyptianPhoneVariants(verifiedPhone) : [];
+  const maskedPhone = verifiedPhone ? maskPhone(verifiedPhone) : (verifiedEmail || "email");
+  if (verifiedPhone && variants.length === 0 && !verifiedEmail) {
     await writeLinkAuditLog({ uid, maskedPhone, outcome: "rejected", reason: "invalid_phone_format" });
     res.status(400).json({
       ok: false,
@@ -97,18 +100,24 @@ exports.linkExistingDriver = onRequest({ region: "europe-west1" }, async (req, r
   const requestedName = typeof req.body?.confirmName === "string" ? req.body.confirmName.trim() : "";
 
   try {
-    // Query drivers collection securely on the server for any matching phone format
+    // Query drivers collection securely on the server by phone variants or verified email
     const matchedDocsMap = new Map();
-    const snap = await db.collection("drivers").where("phoneNumber", "in", variants).get();
-    snap.docs.forEach((d) => matchedDocsMap.set(d.id, d));
+    if (variants.length > 0) {
+      const snap = await db.collection("drivers").where("phoneNumber", "in", variants).get();
+      snap.docs.forEach((d) => matchedDocsMap.set(d.id, d));
+    }
+    if (matchedDocsMap.size === 0 && verifiedEmail) {
+      const emailSnap = await db.collection("drivers").where("email", "==", verifiedEmail).get();
+      emailSnap.docs.forEach((d) => matchedDocsMap.set(d.id, d));
+    }
 
     if (matchedDocsMap.size === 0) {
       await writeLinkAuditLog({ uid, maskedPhone, outcome: "not_found", reason: "no_driver_match" });
-      // Generic message: never reveal whether the phone number is registered
+      // Generic message: never reveal whether the phone/email is registered
       res.status(404).json({
         ok: false,
         code: "GENERIC_DENIED",
-        message: "تعذر مطابقة بيانات السائق. تأكد من الرقم المسجل أو تواصل مع الإدارة للمراجعة.",
+        message: "تعذر مطابقة بيانات السائق. تأكد من الرقم أو البريد المسجل أو تواصل مع الإدارة للمراجعة.",
       });
       return;
     }
@@ -196,6 +205,7 @@ exports.linkExistingDriver = onRequest({ region: "europe-west1" }, async (req, r
       }
       tx.update(driverDoc.ref, {
         userId: uid,
+        ...(verifiedEmail && !fresh.email ? { email: verifiedEmail } : {}),
         updatedAt: Date.now(),
       });
 
@@ -205,7 +215,8 @@ exports.linkExistingDriver = onRequest({ region: "europe-west1" }, async (req, r
         {
           userId: uid,
           fullName: fresh.fullName || "",
-          phoneNumber: fresh.phoneNumber || verifiedPhone,
+          phoneNumber: fresh.phoneNumber || verifiedPhone || "",
+          ...(verifiedEmail || fresh.email ? { email: verifiedEmail || fresh.email } : {}),
           vehicleModel: fresh.vehicleModel || "",
           vehicleColor: fresh.vehicleColor || "أزرق",
           plateNumber: fresh.plateNumber || "",
@@ -984,12 +995,253 @@ exports.cleanupRidePickupPin = onDocumentUpdated(
     const before = event.data?.before.data();
     const after = event.data?.after.data();
     if (!before || !after || before.status === after.status ||
-        !["completed", "cancelled"].includes(after.status)) return;
-    await db.collection("users").doc(event.params.userId)
-      .collection("rides").doc(event.params.rideId)
-      .collection("private").doc("pickup_pin").delete().catch(() => {});
+        !["completed", "cancelled", "no_drivers_available"].includes(after.status)) return;
+    const rideRef = db.collection("users").doc(event.params.userId)
+      .collection("rides").doc(event.params.rideId);
+    await rideRef.collection("private").doc("pickup_pin").delete().catch(() => {});
+    await rideRef.collection("chat").doc("summary").set({
+      rideId: event.params.rideId,
+      status: "closed",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true }).catch(() => {});
+    const typingSnap = await rideRef.collection("typing").get().catch(() => null);
+    if (typingSnap && !typingSnap.empty) {
+      const batch = db.batch();
+      typingSnap.docs.forEach((doc) => batch.delete(doc.ref));
+      await batch.commit().catch(() => {});
+    }
   }
 );
 
+exports.onChatMessageCreated = onDocumentCreated(
+  { document: "users/{userId}/rides/{rideId}/messages/{messageId}", region: "europe-west1" },
+  async (event) => {
+    const msg = event.data?.data();
+    if (!msg || typeof msg.text !== "string" || !msg.text.trim()) return;
+
+    const { userId, rideId, messageId } = event.params;
+    const rideRef = db.collection("users").doc(userId).collection("rides").doc(rideId);
+    const rideSnap = await rideRef.get();
+    if (!rideSnap.exists) return;
+
+    const ride = rideSnap.data() || {};
+    if (!["accepted", "assigned", "arrived", "in_progress"].includes(ride.status)) {
+      return;
+    }
+
+    const senderRole = msg.senderRole === "driver" ? "driver" : "passenger";
+    const senderId = typeof msg.senderId === "string" ? msg.senderId : "";
+    let recipientUid = "";
+
+    if (senderRole === "passenger") {
+      const driverDocId = typeof ride.driverId === "string" ? ride.driverId : "";
+      if (driverDocId) {
+        const driverSnap = await db.collection("drivers").doc(driverDocId).get().catch(() => null);
+        const driverData = driverSnap?.exists ? driverSnap.data() : null;
+        recipientUid = (driverData && typeof driverData.userId === "string" && driverData.userId.trim())
+          ? driverData.userId.trim()
+          : driverDocId;
+      }
+    } else {
+      recipientUid = userId;
+    }
+
+    // Update summary metadata & unread count atomically
+    const summaryUpdate = {
+      rideId,
+      passengerId: userId,
+      driverId: ride.driverId || "",
+      lastMessage: msg.text.slice(0, 400),
+      lastMessageAt: admin.firestore.FieldValue.serverTimestamp(),
+      lastMessageSenderId: senderId,
+      status: "active",
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (senderRole === "passenger") {
+      summaryUpdate.driverUnreadCount = admin.firestore.FieldValue.increment(1);
+    } else {
+      summaryUpdate.passengerUnreadCount = admin.firestore.FieldValue.increment(1);
+    }
+    await rideRef.collection("chat").doc("summary").set(summaryUpdate, { merge: true }).catch(() => {});
+
+    // Clear sender's typing indicator when message arrives
+    if (senderId) {
+      await rideRef.collection("typing").doc(senderId).delete().catch(() => {});
+    }
+
+    if (!recipientUid || recipientUid === senderId) return;
+
+    const tokensSnap = await db.collection("users").doc(recipientUid).collection("fcmTokens").get();
+    if (tokensSnap.empty) return;
+
+    const tokenEntries = [];
+    tokensSnap.docs.forEach((doc) => {
+      const token = doc.get("token");
+      if (typeof token === "string" && token.trim().length > 0) {
+        tokenEntries.push({ token: token.trim(), ref: doc.ref });
+      }
+    });
+    if (tokenEntries.length === 0) return;
+
+    const title = senderRole === "driver"
+      ? "السائق أرسل لك رسالة جديدة"
+      : "الراكب أرسل لك رسالة جديدة";
+    const body = msg.text.length > 140 ? `${msg.text.slice(0, 137)}...` : msg.text;
+
+    const response = await admin.messaging().sendEachForMulticast({
+      tokens: tokenEntries.map((e) => e.token),
+      notification: {
+        title,
+        body,
+      },
+      data: {
+        type: "ride_chat_message",
+        rideId,
+        rideOwnerUid: userId,
+        messageId,
+        senderId,
+        senderRole,
+        senderName: typeof msg.senderName === "string" ? msg.senderName : "",
+        title,
+        body,
+        openChat: "true",
+      },
+      android: {
+        priority: "high",
+        notification: {
+          channelId: "shuttle_chat_messages",
+          sound: "default",
+          tag: `chat_${rideId}_${messageId}`,
+        },
+      },
+    });
+
+    const staleDeletes = [];
+    response.responses.forEach((res, idx) => {
+      if (!res.success && res.error) {
+        const code = res.error.code || "";
+        if (
+          code === "messaging/registration-token-not-registered" ||
+          code === "messaging/invalid-registration-token"
+        ) {
+          staleDeletes.push(tokenEntries[idx].ref.delete().catch(() => {}));
+        }
+      }
+    });
+    if (staleDeletes.length > 0) {
+      await Promise.all(staleDeletes);
+    }
+  }
+);
+
+exports.deleteAllSafetyRecordingsCloudinary = onRequest({ region: "europe-west1" }, async (req, res) => {
+  if (req.method !== "POST") {
+    res.status(405).json({ ok: false, message: "طريقة الطلب غير مدعومة." });
+    return;
+  }
+
+  const authHeader = req.headers.authorization || "";
+  const idToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!idToken) {
+    res.status(401).json({ ok: false, message: "يجب تسجيل الدخول بحساب الإدارة أولاً." });
+    return;
+  }
+
+  let decoded;
+  try {
+    decoded = await admin.auth().verifyIdToken(idToken, true);
+  } catch (err) {
+    res.status(401).json({ ok: false, message: "انتهت الجلسة، يرجى إعادة تسجيل الدخول." });
+    return;
+  }
+
+  if (!isFleetAdministrator({ auth: { token: decoded } })) {
+    res.status(403).json({ ok: false, message: "هذه العملية متاحة لحساب الإدارة فقط." });
+    return;
+  }
+
+  // Delete any remaining Firestore safety recordings cleanly
+  let firestoreDeleted = 0;
+  try {
+    while (true) {
+      const snap = await db.collection("admin_safety_recordings").limit(400).get();
+      if (snap.empty) break;
+      const batch = db.batch();
+      snap.docs.forEach((doc) => batch.delete(doc.ref));
+      await batch.commit();
+      firestoreDeleted += snap.size;
+    }
+  } catch (err) {
+    console.error("Firestore safety recordings purge error:", err?.message || err);
+  }
+
+  const cloudName = process.env.CLOUDINARY_CLOUD_NAME || "pqmibwen";
+  const apiKey = (process.env.CLOUDINARY_API_KEY || "").trim();
+  const apiSecret = (process.env.CLOUDINARY_API_SECRET || "").trim();
+
+  if (!apiKey || !apiSecret) {
+    res.status(200).json({
+      ok: true,
+      firestoreDeleted,
+      cloudinaryDeleted: 0,
+      cloudinaryConfigured: false,
+      message: "تم حذف سجلات قاعدة البيانات، لكن مفاتيح Cloudinary Admin غير مضبوطة على الخادم لحذف الملفات الصوتية المخزنة.",
+    });
+    return;
+  }
+
+  const authValue = Buffer.from(`${apiKey}:${apiSecret}`, "utf8").toString("base64");
+  const resourceTypes = ["video", "raw", "image"];
+  let cloudinaryDeleted = 0;
+
+  try {
+    for (const type of resourceTypes) {
+      let nextCursor = null;
+      do {
+        const params = new URLSearchParams({
+          prefix: "elfayomy/safety_recordings/",
+          keep_original: "false",
+          ...(nextCursor ? { next_cursor: nextCursor } : {}),
+        });
+        const resp = await fetch(
+          `https://api.cloudinary.com/v1_1/${encodeURIComponent(cloudName)}/resources/${type}/upload?${params.toString()}`,
+          {
+            method: "DELETE",
+            headers: {
+              Authorization: `Basic ${authValue}`,
+            },
+          }
+        );
+        if (!resp.ok) {
+          const text = await resp.text();
+          console.warn(`Cloudinary prefix delete (${type}) status=${resp.status}: ${text}`);
+          break;
+        }
+        const data = await resp.json().catch(() => ({}));
+        const deletedMap = data?.deleted || {};
+        cloudinaryDeleted += Object.values(deletedMap).filter((v) => v === "deleted").length;
+        nextCursor = data?.next_cursor || null;
+      } while (nextCursor);
+    }
+
+    res.status(200).json({
+      ok: true,
+      firestoreDeleted,
+      cloudinaryDeleted,
+      cloudinaryConfigured: true,
+      message: "تم تصفير التسجيلات من قاعدة البيانات و Cloudinary بنجاح.",
+    });
+  } catch (err) {
+    console.error("Cloudinary safety recordings purge error:", err?.message || err);
+    res.status(500).json({
+      ok: false,
+      firestoreDeleted,
+      cloudinaryDeleted,
+      message: "تم حذف السجلات من قاعدة البيانات لكن تعذر إكمال الحذف من Cloudinary.",
+    });
+  }
+});
+
 require("./whatsapp")(admin, db, exports);
+
 

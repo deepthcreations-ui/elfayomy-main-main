@@ -1,41 +1,72 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 
-fun readDotEnvValue(key: String): String {
-  val envFile = rootProject.file(".env")
-  val fromFile = if (envFile.isFile) {
-    envFile.readLines()
-      .firstOrNull { it.trimStart().startsWith("$key=") }
-      ?.substringAfter('=')
-      ?.trim()
-      ?.trim('"', '\'')
-      .orEmpty()
-  } else {
-    ""
+val dotEnvText: String = providers
+  .fileContents(rootProject.layout.projectDirectory.file(".env"))
+  .asText
+  .orNull
+  .orEmpty()
+
+val dotEnvMap: Map<String, String> = dotEnvText
+  .lineSequence()
+  .map { it.trim() }
+  .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains('=') }
+  .associate { line ->
+    val key = line.substringBefore('=').trim()
+    val value = line.substringAfter('=').trim().trim('"', '\'')
+    key to value
   }
-  return fromFile.ifBlank { System.getenv(key)?.trim().orEmpty() }
+
+fun isPlaceholderSecret(value: String): Boolean {
+  val trimmed = value.trim()
+  return trimmed.isBlank() ||
+    trimmed.equals("MY_MAPS_API_KEY", ignoreCase = true) ||
+    trimmed.equals("MY_MAPS3D_API_KEY", ignoreCase = true) ||
+    trimmed.startsWith("your_", ignoreCase = true)
+}
+
+fun readRealSecretValue(vararg keys: String): String {
+  for (key in keys) {
+    val fromFile = dotEnvMap[key]?.trim().orEmpty()
+    if (!isPlaceholderSecret(fromFile)) return fromFile
+    val fromEnv = providers.environmentVariable(key).orNull?.trim().orEmpty()
+    if (!isPlaceholderSecret(fromEnv)) return fromEnv
+  }
+  return ""
 }
 
 fun asBuildConfigString(value: String): String =
   "\"${value.replace("\\", "\\\\").replace("\"", "\\\"")}\""
 
-val rawCloudName = readDotEnvValue("VITE_CLOUDINARY_CLOUD_NAME")
-  .ifBlank { readDotEnvValue("CLOUDINARY_CLOUD_NAME") }
-  .ifBlank { readDotEnvValue("CLOUDINARY_CLOUD") }
+val rawCloudName = readRealSecretValue(
+  "VITE_CLOUDINARY_CLOUD_NAME",
+  "CLOUDINARY_CLOUD_NAME",
+  "CLOUDINARY_CLOUD"
+)
 val cloudinaryCloudName = if (
   rawCloudName.isBlank() ||
-  rawCloudName.contains("your_") ||
   rawCloudName.equals("elfayomy", ignoreCase = true)
 ) "pqmibwen" else rawCloudName
-val rawPreset = readDotEnvValue("VITE_CLOUDINARY_UPLOAD_PRESET")
-  .ifBlank { readDotEnvValue("CLOUDINARY_UPLOAD_PRESET") }
-val cloudinaryUploadPreset = if (rawPreset.isBlank() || rawPreset.contains("your_")) "elfayomy" else rawPreset
-val agoraAppId = readDotEnvValue("AGORA_APP_ID").ifBlank { readDotEnvValue("VITE_AGORA_APP_ID") }
-val rawAgoraToken = readDotEnvValue("AGORA_TEMP_TOKEN").ifBlank { readDotEnvValue("VITE_AGORA_TEMP_TOKEN") }
-val agoraTempToken = if (rawAgoraToken.isBlank() || rawAgoraToken.contains("your_")) {
-    "007eJxTYCgx+N/FYOWn9MhduHhPVdgENW6OY2uuZ/7YVGTAUb5A/YMCQ2JSkoGRmZGJsUlaqomFgYVlqkGSmYmpuYG5uZmhsamp+zXV7IZARoad0jUsTAyMYAji8zCkpObm6yZnJOblpeYwMDDBZVgYDA0MDAGHpSEe"
-} else {
-    rawAgoraToken
+val rawPreset = readRealSecretValue(
+  "VITE_CLOUDINARY_UPLOAD_PRESET",
+  "CLOUDINARY_UPLOAD_PRESET",
+  "CLOUDINARY_PRESET"
+)
+val cloudinaryUploadPreset = rawPreset.ifBlank { "elfayomy" }
+val agoraAppId = readRealSecretValue("AGORA_APP_ID", "VITE_AGORA_APP_ID")
+val rawAgoraToken = readRealSecretValue("AGORA_TEMP_TOKEN", "VITE_AGORA_TEMP_TOKEN", "AGORA_TOKEN")
+val agoraTempToken = rawAgoraToken.ifBlank {
+  "007eJxTYCgx+N/FYOWn9MhduHhPVdgENW6OY2uuZ/7YVGTAUb5A/YMCQ2JSkoGRmZGJsUlaqomFgYVlqkGSmYmpuYG5uZmhsamp+zXV7IZARoad0jUsTAyMYAji8zCkpObm6yZnJOblpeYwMDDBZVgYDA0MDAGHpSEe"
 }
+val rawMapsApiKey = readRealSecretValue("MAPS_API_KEY", "GOOGLE_MAPS_API_KEY", "VITE_MAPS_API_KEY", "MAP_API_KEY")
+val rawMaps3dApiKey = readRealSecretValue(
+  "MAPS3D_API_KEY",
+  "MAPS_3D_API_KEY",
+  "MAP_3D_API_KEY",
+  "GOOGLE_MAPS_3D_API_KEY",
+  "VITE_MAPS3D_API_KEY"
+)
+val resolvedMapsApiKey = rawMapsApiKey.ifBlank { rawMaps3dApiKey }
+val resolvedMaps3dApiKey = rawMaps3dApiKey.ifBlank { rawMapsApiKey }
 
 plugins {
   alias(libs.plugins.android.application)
@@ -61,16 +92,12 @@ android {
     buildConfigField("String", "CLOUDINARY_UPLOAD_PRESET", asBuildConfigString(cloudinaryUploadPreset))
     buildConfigField("String", "AGORA_APP_ID", asBuildConfigString(agoraAppId))
     buildConfigField("String", "AGORA_TEMP_TOKEN", asBuildConfigString(agoraTempToken))
+    buildConfigField("String", "MAPS_API_KEY", asBuildConfigString(resolvedMapsApiKey.ifBlank { "MY_MAPS_API_KEY" }))
+    buildConfigField("String", "MAPS3D_API_KEY", asBuildConfigString(resolvedMaps3dApiKey.ifBlank { "MY_MAPS3D_API_KEY" }))
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    val resolvedMapsApiKey = readDotEnvValue("MAPS_API_KEY").takeIf {
-      it.isNotBlank() && it != "MY_MAPS_API_KEY" && !it.startsWith("your_")
-    }
-    val resolvedMaps3dApiKey = readDotEnvValue("MAPS3D_API_KEY").takeIf {
-      it.isNotBlank() && it != "MY_MAPS3D_API_KEY" && !it.startsWith("your_")
-    } ?: resolvedMapsApiKey
-    manifestPlaceholders["MAPS_API_KEY"] = resolvedMapsApiKey ?: "MY_MAPS_API_KEY"
-    manifestPlaceholders["MAPS3D_API_KEY"] = resolvedMaps3dApiKey ?: "MY_MAPS3D_API_KEY"
+    manifestPlaceholders["MAPS_API_KEY"] = resolvedMapsApiKey.ifBlank { "MY_MAPS_API_KEY" }
+    manifestPlaceholders["MAPS3D_API_KEY"] = resolvedMaps3dApiKey.ifBlank { "MY_MAPS3D_API_KEY" }
     ndk {
       abiFilters += listOf("arm64-v8a", "x86_64")
     }
@@ -135,6 +162,8 @@ secrets {
   ignoreList.add("VITE_CLOUDINARY_UPLOAD_PRESET")
   ignoreList.add("AGORA_APP_ID")
   ignoreList.add("AGORA_TEMP_TOKEN")
+  ignoreList.add("MAPS_API_KEY")
+  ignoreList.add("MAPS3D_API_KEY")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
@@ -170,6 +199,7 @@ dependencies {
   implementation(libs.firebase.firestore)
   implementation(libs.firebase.auth)
   implementation(libs.firebase.functions)
+  implementation(libs.firebase.messaging)
   // implementation(libs.firebase.storage)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

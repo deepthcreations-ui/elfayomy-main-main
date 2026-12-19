@@ -12,10 +12,13 @@ import android.os.Environment
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.data.auth.DeviceBindingManager
+import com.example.data.auth.DeviceLockState
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.location.DriverLocationService
 import com.example.data.model.AddressCategory
+import com.example.data.model.ChatTypingStatus
 import com.example.data.model.DriverApplication
 import com.example.data.model.DriverVehicle
 import com.example.data.model.DriverGoalSettings
@@ -23,10 +26,12 @@ import com.example.data.model.ResidentNotification
 import com.example.data.model.ResidentProfile
 import com.example.data.model.RideBooking
 import com.example.data.model.RideChatMessage
+import com.example.data.notifications.ElfayoumiFirebaseMessagingService
 import com.example.data.model.RideCreationResult
 import com.example.data.model.RideMode
 import com.example.data.model.RideRating
 import com.example.data.model.RideStatus
+import com.example.data.model.SafetyPurgeSummary
 import com.example.data.model.ShuttleDriver
 import com.example.data.model.DreamlandCatalog
 import com.example.data.model.OfficialTariffItem
@@ -45,7 +50,6 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
-import com.google.firebase.functions.FirebaseFunctions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -61,6 +65,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 import okio.source
 import org.json.JSONObject
@@ -225,10 +230,13 @@ class ShuttleRepository(
                             val cloudError = json.optJSONObject("error")?.optString("message")
                                 ?.takeIf { it.isNotBlank() }
                                 ?: response.header("X-Cld-Error").orEmpty()
-                            val friendly = if (cloudError.contains("Unknown API key", ignoreCase = true)) {
-                                "رفض Cloudinary رفع الصورة (Unknown API key): تأكد أن upload_preset مضبوط كـ Unsigned ومطابق لقيم VITE_CLOUDINARY_CLOUD_NAME وVITE_CLOUDINARY_UPLOAD_PRESET في Secrets."
-                            } else {
-                                cloudError.ifBlank { "تعذر رفع المستند (${response.code})" }
+                            val friendly = when {
+                                cloudError.contains("Unknown API key", ignoreCase = true) ->
+                                    "رفض Cloudinary رفع الصورة (Unknown API key): تأكد أن upload_preset مضبوط كـ Unsigned ومطابق لقيم Secrets."
+                                response.code == 404 || cloudError.contains("not found", ignoreCase = true) ->
+                                    "تعذر العثور على خدمة/إعدادات رفع الصور في Cloudinary (cloud=$cloudName, preset=$uploadPreset). راجع إعدادات Secrets."
+                                else ->
+                                    cloudError.ifBlank { "تعذر رفع المستند (${response.code})" }
                             }
                             if (response.code in 500..599 && attempt == 1) {
                                 throw IOException("RETRY:$friendly")
@@ -415,7 +423,20 @@ class ShuttleRepository(
                 .whereEqualTo("driverId", resolvedDriverId)
                 .limit(40)
                 .snapshots()
-                .map { snapshot -> snapshot.toObjects(RideBooking::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        doc.toObject(
+                            RideBooking::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )?.let { parsed ->
+                            val fallbackUserId = doc.reference.parent.parent?.id.orEmpty()
+                            parsed.copy(
+                                id = parsed.id.ifBlank { doc.id },
+                                userId = parsed.userId.ifBlank { fallbackUserId }
+                            )
+                        }
+                    }
+                }
                 .catch { error -> throw handleStreamError(error, "users/*/rides", uid) }
         )
     }
@@ -863,14 +884,46 @@ class ShuttleRepository(
     }
 
     fun observeAdminRideRatings(): Flow<List<RideRating>> = flow {
-        requireUserId()
+        val uid = requireUserId()
         emitAll(
             db.collection("ride_ratings")
                 .limit(300)
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(RideRating::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                    snapshot.documents.mapNotNull { doc ->
+                        runCatching {
+                            val createdRaw = doc.get(
+                                "createdAt",
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )
+                            val createdTimestamp = when (createdRaw) {
+                                is com.google.firebase.Timestamp -> createdRaw
+                                is Number -> {
+                                    val ms = createdRaw.toLong()
+                                    com.google.firebase.Timestamp(ms / 1000L, ((ms % 1000L) * 1_000_000L).toInt())
+                                }
+                                else -> null
+                            }
+                            RideRating(
+                                id = doc.getString("id")?.takeIf { it.isNotBlank() } ?: doc.id,
+                                rideId = doc.getString("rideId")?.takeIf { it.isNotBlank() } ?: doc.id,
+                                residentId = doc.getString("residentId").orEmpty(),
+                                residentName = doc.getString("residentName").orEmpty(),
+                                driverId = doc.getString("driverId").orEmpty(),
+                                driverName = doc.getString("driverName").orEmpty(),
+                                carNumber = doc.getString("carNumber").orEmpty(),
+                                pickupName = doc.getString("pickupName").orEmpty(),
+                                destinationName = doc.getString("destinationName").orEmpty(),
+                                stars = (doc.get("stars") as? Number)?.toInt()?.coerceIn(1, 5) ?: 5,
+                                comment = doc.getString("comment").orEmpty(),
+                                lowRatingReason = doc.getString("lowRatingReason").orEmpty(),
+                                createdAt = createdTimestamp
+                            )
+                        }.getOrNull()
+                    }.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error ->
+                    throw handleStreamError(error, "ride_ratings", uid)
                 }
         )
     }
@@ -914,11 +967,85 @@ class ShuttleRepository(
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "ride_ratings/${ride.id}")
         Result.failure(e)
     }
 
-    fun observeRideMessages(rideOwnerUid: String, rideId: String): Flow<List<RideChatMessage>> = flow {
-        requireUserId()
+    private fun DocumentSnapshot.extractEstimatedTimestamp(field: String): com.google.firebase.Timestamp? {
+        val raw = get(field, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        return when (raw) {
+            is com.google.firebase.Timestamp -> raw
+            is Number -> {
+                val ms = raw.toLong()
+                com.google.firebase.Timestamp(ms / 1000L, ((ms % 1000L) * 1_000_000L).toInt())
+            }
+            else -> null
+        }
+    }
+
+    suspend fun registerCurrentFcmToken(token: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (token.isBlank()) return
+        ElfayoumiFirebaseMessagingService.syncFcmToken(
+            db = db,
+            uid = uid,
+            token = token,
+            deviceId = DeviceBindingManager.getOrCreateDeviceId(context)
+        )
+    }
+
+    fun observeRideMessages(
+        rideOwnerUid: String,
+        rideId: String,
+        pageLimit: Int = 60
+    ): Flow<Pair<List<RideChatMessage>, Boolean>> = flow {
+        val uid = requireUserId()
+        if (rideOwnerUid.isBlank() || rideId.isBlank()) {
+            emit(emptyList<RideChatMessage>() to false)
+            return@flow
+        }
+        val clampedLimit = pageLimit.coerceIn(30, 500)
+        emitAll(
+            db.collection("users").document(rideOwnerUid)
+                .collection("rides").document(rideId)
+                .collection("messages")
+                .orderBy("createdAt", Query.Direction.ASCENDING)
+                .limitToLast(clampedLimit.toLong())
+                .snapshots()
+                .map { snapshot ->
+                    val list = snapshot.documents.mapNotNull { doc ->
+                        runCatching {
+                            RideChatMessage(
+                                id = doc.getString("id")?.takeIf { it.isNotBlank() } ?: doc.id,
+                                rideId = doc.getString("rideId")?.takeIf { it.isNotBlank() } ?: rideId,
+                                senderId = doc.getString("senderId").orEmpty(),
+                                receiverId = doc.getString("receiverId").orEmpty(),
+                                senderRole = doc.getString("senderRole").orEmpty(),
+                                senderName = doc.getString("senderName").orEmpty(),
+                                text = doc.getString("text").orEmpty(),
+                                messageType = doc.getString("messageType")?.ifBlank { "text" } ?: "text",
+                                status = doc.getString("status")?.ifBlank { "sent" } ?: "sent",
+                                clientMsgId = doc.getString("clientMsgId").orEmpty(),
+                                deliveredAt = doc.extractEstimatedTimestamp("deliveredAt"),
+                                readAt = doc.extractEstimatedTimestamp("readAt"),
+                                createdAt = doc.extractEstimatedTimestamp("createdAt")
+                            )
+                        }.getOrNull()
+                    }.sortedWith(
+                        compareBy<RideChatMessage> { msg ->
+                            msg.createdAt?.toDate()?.time ?: Long.MAX_VALUE
+                        }.thenBy { it.id }
+                    )
+                    list to (snapshot.size() >= clampedLimit)
+                }
+                .catch { error ->
+                    throw handleStreamError(error, "users/$rideOwnerUid/rides/$rideId/messages", uid)
+                }
+        )
+    }
+
+    fun observeTypingStatus(rideOwnerUid: String, rideId: String): Flow<List<ChatTypingStatus>> = flow {
+        val uid = requireUserId()
         if (rideOwnerUid.isBlank() || rideId.isBlank()) {
             emit(emptyList())
             return@flow
@@ -926,47 +1053,208 @@ class ShuttleRepository(
         emitAll(
             db.collection("users").document(rideOwnerUid)
                 .collection("rides").document(rideId)
-                .collection("messages")
-                .limit(150)
+                .collection("typing")
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(RideChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                    snapshot.documents.mapNotNull { doc ->
+                        runCatching {
+                            ChatTypingStatus(
+                                userId = doc.getString("userId")?.takeIf { it.isNotBlank() } ?: doc.id,
+                                userRole = doc.getString("userRole").orEmpty(),
+                                isTyping = doc.getBoolean("isTyping") ?: false,
+                                lastTypingAt = doc.extractEstimatedTimestamp("lastTypingAt")
+                            )
+                        }.getOrNull()
+                    }
+                }
+                .catch { error ->
+                    throw handleStreamError(error, "users/$rideOwnerUid/rides/$rideId/typing", uid)
                 }
         )
+    }
+
+    suspend fun setTypingStatus(
+        rideOwnerUid: String,
+        rideId: String,
+        userRole: String,
+        isTyping: Boolean
+    ) {
+        val uid = auth.currentUser?.uid ?: return
+        if (rideOwnerUid.isBlank() || rideId.isBlank()) return
+        val normalizedRole = if (userRole == "driver") "driver" else "passenger"
+        runCatching {
+            val typingRef = db.collection("users").document(rideOwnerUid)
+                .collection("rides").document(rideId)
+                .collection("typing").document(uid)
+            if (isTyping) {
+                typingRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "userRole" to normalizedRole,
+                        "isTyping" to true,
+                        "lastTypingAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                typingRef.delete().await()
+            }
+        }
+    }
+
+    suspend fun markMessagesDelivered(
+        rideOwnerUid: String,
+        rideId: String,
+        messages: List<RideChatMessage>
+    ) {
+        if (rideOwnerUid.isBlank() || rideId.isBlank() || messages.isEmpty()) return
+        runCatching {
+            val messagesCol = db.collection("users").document(rideOwnerUid)
+                .collection("rides").document(rideId)
+                .collection("messages")
+            val batch = db.batch()
+            var hasWrites = false
+            messages.take(30).forEach { msg ->
+                if (msg.status == "sent" && msg.deliveredAt == null && msg.id.isNotBlank()) {
+                    batch.update(
+                        messagesCol.document(msg.id),
+                        mapOf(
+                            "status" to "delivered",
+                            "deliveredAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    hasWrites = true
+                }
+            }
+            if (hasWrites) batch.commit().await()
+        }
+    }
+
+    suspend fun markMessagesRead(
+        rideOwnerUid: String,
+        rideId: String,
+        messages: List<RideChatMessage>,
+        readerRole: String
+    ) {
+        if (rideOwnerUid.isBlank() || rideId.isBlank()) return
+        runCatching {
+            val rideRef = db.collection("users").document(rideOwnerUid)
+                .collection("rides").document(rideId)
+            val messagesCol = rideRef.collection("messages")
+            val batch = db.batch()
+            var hasWrites = false
+            messages.take(40).forEach { msg ->
+                if (msg.status != "read" && msg.readAt == null && msg.id.isNotBlank()) {
+                    val updates = mutableMapOf<String, Any>(
+                        "status" to "read",
+                        "readAt" to FieldValue.serverTimestamp()
+                    )
+                    if (msg.deliveredAt == null) {
+                        updates["deliveredAt"] = FieldValue.serverTimestamp()
+                    }
+                    batch.update(messagesCol.document(msg.id), updates)
+                    hasWrites = true
+                }
+            }
+            val unreadField = if (readerRole == "driver") "driverUnreadCount" else "passengerUnreadCount"
+            batch.set(
+                rideRef.collection("chat").document("summary"),
+                mapOf(
+                    "rideId" to rideId,
+                    unreadField to 0,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            batch.commit().await()
+        }
     }
 
     suspend fun sendRideMessage(
         ride: RideBooking,
         senderRole: String,
         senderName: String,
-        text: String
-    ): Result<Unit> = try {
+        text: String,
+        clientMsgId: String = "",
+        messageType: String = "text"
+    ): Result<String> = try {
         val uid = requireUserId()
         val trimmedText = text.trim().take(400)
         require(trimmedText.isNotBlank()) { "اكتب رسالة قبل الإرسال" }
-        require(ride.userId.isNotBlank() && ride.id.isNotBlank()) { "بيانات الرحلة غير مكتملة" }
-        val msgRef = db.collection("users").document(ride.userId)
+        val resolvedRideOwnerUid = ride.userId.ifBlank {
+            if (senderRole == "passenger") uid else ""
+        }
+        require(resolvedRideOwnerUid.isNotBlank() && ride.id.isNotBlank()) {
+            "بيانات الرحلة غير مكتملة؛ تعذر تحديد المحادثة."
+        }
+        val normalizedRole = if (senderRole == "driver") "driver" else "passenger"
+        val resolvedName = senderName.trim().ifBlank {
+            if (normalizedRole == "driver") "الكابتن" else "الراكب"
+        }.take(80)
+        val resolvedReceiverId = if (normalizedRole == "driver") {
+            resolvedRideOwnerUid
+        } else {
+            ride.driverId.orEmpty()
+        }
+        val sanitizedClientId = clientMsgId.trim()
+            .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+            .take(100)
+        val messagesCol = db.collection("users").document(resolvedRideOwnerUid)
             .collection("rides").document(ride.id)
             .collection("messages")
-            .document()
-        msgRef.set(
-            mapOf(
-                "id" to msgRef.id,
-                "rideId" to ride.id,
-                "senderId" to uid,
-                "senderRole" to senderRole,
-                "senderName" to senderName.trim().ifBlank {
-                    if (senderRole == "driver") "الكابتن" else "الراكب"
-                }.take(80),
-                "text" to trimmedText,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-        Result.success(Unit)
+        val msgRef = if (sanitizedClientId.isNotBlank()) {
+            messagesCol.document(sanitizedClientId)
+        } else {
+            messagesCol.document()
+        }
+        val payload = hashMapOf<String, Any>(
+            "id" to msgRef.id,
+            "rideId" to ride.id,
+            "senderId" to uid,
+            "senderRole" to normalizedRole,
+            "senderName" to resolvedName,
+            "text" to trimmedText,
+            "messageType" to if (messageType in setOf("text", "quick_reply", "system")) messageType else "text",
+            "status" to "sent",
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (resolvedReceiverId.isNotBlank()) {
+            payload["receiverId"] = resolvedReceiverId.take(128)
+        }
+        if (sanitizedClientId.isNotBlank()) {
+            payload["clientMsgId"] = sanitizedClientId
+        }
+        try {
+            msgRef.set(payload).await()
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                auth.currentUser?.getIdToken(true)?.await()
+                msgRef.set(payload).await()
+            } else {
+                throw e
+            }
+        }
+        // Best-effort clear own typing state immediately
+        runCatching {
+            db.collection("users").document(resolvedRideOwnerUid)
+                .collection("rides").document(ride.id)
+                .collection("typing").document(uid)
+                .delete().await()
+        }
+        Result.success(msgRef.id)
     } catch (e: CancellationException) {
         throw e
+    } catch (e: FirebaseFirestoreException) {
+        Log.e("ShuttleRepository", "sendRideMessage failed (${e.code})", e)
+        val friendly = when (e.code) {
+            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                "لا تملك صلاحية إرسال الرسالة لهذه الرحلة. تأكد أن الرحلة نشطة وحسابك مسجل بشكل صحيح."
+            FirebaseFirestoreException.Code.UNAVAILABLE ->
+                "لا يوجد اتصال بالخادم حالياً. تحقق من الإنترنت وحاول مرة أخرى."
+            else -> e.localizedMessage ?: "تعذر إرسال الرسالة"
+        }
+        Result.failure(IOException(friendly, e))
     } catch (e: Exception) {
+        Log.e("ShuttleRepository", "sendRideMessage unexpected failure", e)
         Result.failure(e)
     }
 
@@ -1058,7 +1346,9 @@ class ShuttleRepository(
         val resolvedDriverId = resolveDriverDocId(uid)
         val driverRef = db.collection("drivers").document(resolvedDriverId)
         val existing = runCatching { driverRef.get().await() }.getOrNull()
+        val callerEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
         if (existing?.exists() == true && existing.getString("verificationStatus") == "approved") {
+            ensureLegacyPrimaryVehicleDoc(driverRef, existing)
             runCatching { syncPublicDriver(resolvedDriverId) }
             return Result.success(Unit)
         }
@@ -1072,19 +1362,35 @@ class ShuttleRepository(
             val fullName = listOf("firstName", "fatherName", "grandfatherName", "familyName")
                 .mapNotNull(application::getString).filter(String::isNotBlank).joinToString(" ")
             val fleetNumber = application.getString("fleetNumber").orEmpty().ifBlank { "DL-${uid.take(6)}" }
-            val newDoc = mapOf(
-                "id" to targetDriverId, "userId" to uid, "fullName" to fullName.ifBlank { "سائق دريم لاند" },
-                "phoneNumber" to application.getString("phoneNumber").orEmpty(), "company" to "elfayomy",
-                "carNumber" to fleetNumber, "plateNumber" to application.getString("plateNumber").orEmpty(),
-                "vehicleModel" to application.getString("vehicleModel").orEmpty(),
-                "vehicleColor" to application.getString("vehicleColor").orEmpty(),
-                "nationalId" to application.getString("nationalId").orEmpty(),
-                "idFrontUrl" to application.getString("idFrontUrl"), "idBackUrl" to application.getString("idBackUrl"),
-                "criminalRecordUrl" to application.getString("criminalRecordUrl"), "licenseUrl" to application.getString("licenseUrl"),
-                "status" to "offline", "lat" to DreamlandCatalog.DREAMLAND_CENTER_LAT,
-                "lng" to DreamlandCatalog.DREAMLAND_CENTER_LNG, "heading" to 0.0,
-                "shiftId" to "shift_06", "verificationStatus" to "approved", "updatedAt" to System.currentTimeMillis()
-            ).filterValues { it != null }
+            val now = System.currentTimeMillis()
+            val newDoc = buildMap<String, Any> {
+                put("id", targetDriverId)
+                put("userId", uid)
+                put("fullName", fullName.ifBlank { "سائق دريم لاند" })
+                put("phoneNumber", application.getString("phoneNumber").orEmpty())
+                (application.getString("email")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: callerEmail)?.let {
+                    put("email", it)
+                }
+                put("company", "elfayomy")
+                put("carNumber", fleetNumber)
+                put("plateNumber", application.getString("plateNumber").orEmpty())
+                put("vehicleModel", application.getString("vehicleModel").orEmpty().ifBlank { "سوزوكي إسبريسو" })
+                put("vehicleColor", application.getString("vehicleColor").orEmpty().ifBlank { "أزرق" })
+                put("activeVehicleId", "legacy_primary")
+                application.getString("nationalId")?.takeIf { it.isNotBlank() }?.let { put("nationalId", it) }
+                application.getString("idFrontUrl")?.takeIf { it.isNotBlank() }?.let { put("idFrontUrl", it) }
+                application.getString("idBackUrl")?.takeIf { it.isNotBlank() }?.let { put("idBackUrl", it) }
+                application.getString("criminalRecordUrl")?.takeIf { it.isNotBlank() }?.let { put("criminalRecordUrl", it) }
+                application.getString("licenseUrl")?.takeIf { it.isNotBlank() }?.let { put("licenseUrl", it) }
+                put("status", "offline")
+                put("lat", DreamlandCatalog.DREAMLAND_CENTER_LAT)
+                put("lng", DreamlandCatalog.DREAMLAND_CENTER_LNG)
+                put("heading", 0.0)
+                put("shiftId", "shift_06")
+                put("verificationStatus", "approved")
+                put("locationUpdatedAt", now)
+                put("updatedAt", now)
+            }
             try {
                 targetRef.set(newDoc).await()
             } catch (e: FirebaseFirestoreException) {
@@ -1094,35 +1400,117 @@ class ShuttleRepository(
                 } else throw e
             }
         }
+        val refreshedTarget = runCatching { targetRef.get().await() }.getOrNull()
+        if (refreshedTarget != null && refreshedTarget.exists()) {
+            ensureLegacyPrimaryVehicleDoc(targetRef, refreshedTarget)
+        }
         runCatching { syncPublicDriver(targetDriverId) }
         Result.success(Unit)
     } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+
+    private suspend fun ensureLegacyPrimaryVehicleDoc(
+        driverRef: com.google.firebase.firestore.DocumentReference,
+        driverSnap: DocumentSnapshot
+    ) {
+        val activeVehicleId = driverSnap.getString("activeVehicleId").orEmpty()
+        val vehicleIdToCheck = activeVehicleId.ifBlank { "legacy_primary" }
+        val vehicleRef = driverRef.collection("vehicles").document(vehicleIdToCheck)
+        val existingVehicle = runCatching { vehicleRef.get().await() }.getOrNull()
+        if (existingVehicle?.exists() != true && vehicleIdToCheck == "legacy_primary") {
+            val carNum = driverSnap.getString("carNumber").orEmpty().ifBlank { "DL-${driverRef.id.take(5)}" }
+            val plateNum = driverSnap.getString("plateNumber").orEmpty().ifBlank { "غير محددة" }
+            val model = driverSnap.getString("vehicleModel").orEmpty().ifBlank { "سوزوكي إسبريسو" }
+            val color = driverSnap.getString("vehicleColor").orEmpty().ifBlank { "أزرق" }
+            runCatching {
+                vehicleRef.set(
+                    mapOf(
+                        "driverId" to driverRef.id,
+                        "driverName" to driverSnap.getString("fullName").orEmpty(),
+                        "driverPhone" to driverSnap.getString("phoneNumber").orEmpty(),
+                        "vehicleModel" to model,
+                        "vehicleColor" to color,
+                        "carNumber" to carNum,
+                        "plateNumber" to plateNum,
+                        "status" to "approved",
+                        "isLegacy" to true,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+        if (activeVehicleId.isBlank() && driverSnap.getString("status") == "offline") {
+            runCatching {
+                driverRef.update(
+                    mapOf(
+                        "activeVehicleId" to "legacy_primary",
+                        "carNumber" to driverSnap.getString("carNumber").orEmpty().ifBlank { "DL-${driverRef.id.take(5)}" },
+                        "plateNumber" to driverSnap.getString("plateNumber").orEmpty().ifBlank { "غير محددة" },
+                        "vehicleModel" to driverSnap.getString("vehicleModel").orEmpty().ifBlank { "سوزوكي إسبريسو" },
+                        "vehicleColor" to driverSnap.getString("vehicleColor").orEmpty().ifBlank { "أزرق" },
+                        "updatedAt" to System.currentTimeMillis()
+                    )
+                ).await()
+            }
+        }
+    }
 
     suspend fun setDriverOnline(uid: String, online: Boolean): Result<Unit> = try {
         require(uid == requireUserId())
         auth.currentUser?.getIdToken(false)?.await()
         val resolvedDriverId = resolveDriverDocId(uid)
+        val driverRef = db.collection("drivers").document(resolvedDriverId)
+        val existingSnap = runCatching { driverRef.get().await() }.getOrNull()
+        if (existingSnap == null || !existingSnap.exists()) {
+            ensureApprovedDriverProfile(uid)
+        }
+        val latestSnap = runCatching { driverRef.get().await() }.getOrNull()
+        if (latestSnap != null && latestSnap.exists()) {
+            ensureLegacyPrimaryVehicleDoc(driverRef, latestSnap)
+        }
+
         val now = System.currentTimeMillis()
         if (!online) {
             DriverLocationService.setPinnedGate(context, null)
         }
-        val statusOnlyUpdates = buildMap<String, Any?> {
+        val pinnedGate = DriverLocationService.getPinnedGate(context)
+        val fallbackLat = latestSnap?.getDouble("lat")
+            ?.takeIf { it.isFinite() && it in -90.0..90.0 && !(it == 0.0) }
+            ?: when (pinnedGate) {
+                "gate_2" -> 29.9718
+                "gate_3" -> 29.9727
+                else -> DreamlandCatalog.DREAMLAND_CENTER_LAT
+            }
+        val fallbackLng = latestSnap?.getDouble("lng")
+            ?.takeIf { it.isFinite() && it in -180.0..180.0 && !(it == 0.0) }
+            ?: when (pinnedGate) {
+                "gate_2" -> 31.0468
+                "gate_3" -> 31.0365
+                else -> DreamlandCatalog.DREAMLAND_CENTER_LNG
+            }
+        val fallbackHeading = (latestSnap?.getDouble("heading") ?: 0.0).coerceIn(0.0, 360.0)
+
+        val statusAndLocationUpdates = buildMap<String, Any?> {
             put("status", if (online) "available" else "offline")
+            put("lat", fallbackLat)
+            put("lng", fallbackLng)
+            put("heading", fallbackHeading)
+            put("locationUpdatedAt", now)
             put("updatedAt", now)
             if (!online) put("currentGateId", null)
         }
         try {
-            db.collection("drivers").document(resolvedDriverId).update(statusOnlyUpdates).await()
+            driverRef.update(statusAndLocationUpdates).await()
         } catch (e: FirebaseFirestoreException) {
             if (e.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
                 refreshAuthToken()
-                db.collection("drivers").document(resolvedDriverId).update(statusOnlyUpdates).await()
+                driverRef.update(statusAndLocationUpdates).await()
             } else throw e
         }
         // Best-effort shift metadata update (non-fatal if legacy profile fails strict validator).
         if (online) {
             runCatching {
-                db.collection("drivers").document(resolvedDriverId).update(
+                driverRef.update(
                     mapOf("shiftStartedAt" to now, "shiftId" to "shift_$now")
                 ).await()
             }
@@ -1237,11 +1625,13 @@ class ShuttleRepository(
         val safeFields = buildMap<String, Any> {
             listOf(
                 "company", "carNumber", "plateNumber", "vehicleModel", "vehicleColor",
-                "currentGateId", "onboardPassengerCount", "rating", "totalTrips", "locationUpdatedAt"
+                "currentGateId", "onboardPassengerCount", "rating", "totalTrips"
             ).forEach { key ->
                 snapshot.get(key)?.let { put(key, it) }
             }
             snapshot.getString("activeVehicleId")?.takeIf { it.isNotBlank() }?.let { put("activeVehicleId", it) }
+            val updatedAt = snapshot.getLong("updatedAt")?.takeIf { it > 0L } ?: System.currentTimeMillis()
+            val locationUpdatedAt = snapshot.getLong("locationUpdatedAt")?.takeIf { it > 0L } ?: updatedAt
             put("id", uid)
             put("fullName", snapshot.getString("fullName")?.ifBlank { "سائق الفيومي" }?.take(100) ?: "سائق الفيومي")
             put("status", status)
@@ -1249,7 +1639,8 @@ class ShuttleRepository(
             put("lng", (snapshot.getDouble("lng") ?: DreamlandCatalog.DREAMLAND_CENTER_LNG).coerceIn(-180.0, 180.0))
             put("heading", (snapshot.getDouble("heading") ?: 0.0).coerceIn(0.0, 360.0))
             put("verificationStatus", "approved")
-            put("updatedAt", snapshot.getLong("updatedAt")?.takeIf { it > 0L } ?: System.currentTimeMillis())
+            put("locationUpdatedAt", locationUpdatedAt)
+            put("updatedAt", updatedAt)
         }
         db.collection("public_drivers").document(uid).set(safeFields).await()
     }
@@ -1357,11 +1748,24 @@ class ShuttleRepository(
                     ResidentProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ) ?: ResidentProfile(userId = uid, displayName = displayName)
-                Result.success(parsed)
+                val safeEmail = (email ?: auth.currentUser?.email)?.trim()?.lowercase(Locale.ROOT)?.take(120)?.takeIf { it.isNotEmpty() }
+                if (safeEmail != null && parsed.email.isNullOrBlank()) {
+                    runCatching {
+                        docRef.update(
+                            mapOf(
+                                "email" to safeEmail,
+                                "lastLoginMethod" to "google",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                Result.success(if (safeEmail != null && parsed.email.isNullOrBlank()) parsed.copy(email = safeEmail) else parsed)
             } else {
                 val safeName = displayName.trim().ifBlank { "مقيم الفيومي" }.take(80)
-                val safeEmail = email?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
+                val safeEmail = (email ?: auth.currentUser?.email)?.trim()?.lowercase(Locale.ROOT)?.take(120)?.takeIf { it.isNotEmpty() }
                 val safePhone = phoneNumber?.trim()?.take(24)?.takeIf { it.isNotEmpty() }
+                val loginMethod = if (safeEmail != null) "google" else "phone"
                 val payload = buildMap<String, Any> {
                     put("userId", uid)
                     put("displayName", safeName)
@@ -1373,6 +1777,7 @@ class ShuttleRepository(
                     put("passkeyEnabled", false)
                     put("driverModeActive", false)
                     put("notificationsEnabled", true)
+                    put("lastLoginMethod", loginMethod)
                     put("createdAt", FieldValue.serverTimestamp())
                     put("updatedAt", FieldValue.serverTimestamp())
                 }
@@ -1397,7 +1802,8 @@ class ShuttleRepository(
                         email = safeEmail,
                         phoneNumber = safePhone,
                         phoneVerified = safePhone != null,
-                        city = "دريم لاند"
+                        city = "دريم لاند",
+                        lastLoginMethod = loginMethod
                     )
                 )
             }
@@ -2008,30 +2414,33 @@ class ShuttleRepository(
             val docRef = db.collection("users").document(uid)
                 .collection("driverApplications").document("current")
             path = docRef.path
+            val authEmail = auth.currentUser?.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                ?: application.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
             docRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "firstName" to application.firstName.trim(),
-                    "fatherName" to application.fatherName.trim(),
-                    "grandfatherName" to application.grandfatherName.trim(),
-                    "familyName" to application.familyName.trim(),
-                    "birthDate" to application.birthDate.trim(),
-                    "nationalId" to application.nationalId.trim(),
-                    "phoneNumber" to application.phoneNumber.trim(),
-                    "vehicleType" to application.vehicleType,
-                    "vehicleModel" to application.vehicleModel.trim(),
-                    "vehicleColor" to application.vehicleColor.trim(),
-                    "plateNumber" to application.plateNumber.trim(),
-                    "fleetNumber" to application.fleetNumber.trim(),
-                    "profilePhotoUrl" to application.profilePhotoUrl,
-                    "idFrontUrl" to application.idFrontUrl,
-                    "idBackUrl" to application.idBackUrl,
-                    "criminalRecordUrl" to application.criminalRecordUrl,
-                    "licenseUrl" to application.licenseUrl,
-                    "status" to "pending_review",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
+                buildMap<String, Any?> {
+                    put("userId", uid)
+                    put("firstName", application.firstName.trim())
+                    put("fatherName", application.fatherName.trim())
+                    put("grandfatherName", application.grandfatherName.trim())
+                    put("familyName", application.familyName.trim())
+                    put("birthDate", application.birthDate.trim())
+                    put("nationalId", application.nationalId.trim())
+                    put("phoneNumber", application.phoneNumber.trim())
+                    if (authEmail != null) put("email", authEmail)
+                    put("vehicleType", application.vehicleType)
+                    put("vehicleModel", application.vehicleModel.trim())
+                    put("vehicleColor", application.vehicleColor.trim())
+                    put("plateNumber", application.plateNumber.trim())
+                    put("fleetNumber", application.fleetNumber.trim())
+                    put("profilePhotoUrl", application.profilePhotoUrl)
+                    put("idFrontUrl", application.idFrontUrl)
+                    put("idBackUrl", application.idBackUrl)
+                    put("criminalRecordUrl", application.criminalRecordUrl)
+                    put("licenseUrl", application.licenseUrl)
+                    put("status", "pending_review")
+                    put("createdAt", FieldValue.serverTimestamp())
+                    put("updatedAt", FieldValue.serverTimestamp())
+                }.filterValues { it != null }
             ).await()
             addRideNotification(
                 title = "تم استلام طلب الانضمام كسائق",
@@ -2048,7 +2457,7 @@ class ShuttleRepository(
     }
 
     fun observeAllDriverApplications(): Flow<List<DriverApplication>> = flow {
-        requireUserId()
+        val uid = requireUserId()
         emitAll(
             db.collectionGroup("driverApplications")
                 .snapshots()
@@ -2058,31 +2467,41 @@ class ShuttleRepository(
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.createdAt?.seconds ?: 0L }
                 }
+                .catch { error -> throw handleStreamError(error, "driverApplications", uid) }
         )
     }
 
     fun observeDriverVehicles(uid: String): Flow<List<DriverVehicle>> = flow {
-        require(uid == requireUserId())
+        val callerUid = requireUserId()
+        require(uid == callerUid)
         val driverId = resolveDriverDocId(uid)
         emitAll(
             db.collection("drivers").document(driverId).collection("vehicles").snapshots()
                 .map { snapshot ->
                     snapshot.documents.mapNotNull { document ->
-                        document.toObject(DriverVehicle::class.java)?.copy(id = document.id)
+                        runCatching {
+                            document.toObject(DriverVehicle::class.java)?.copy(id = document.id)
+                        }.getOrNull()
                     }.sortedWith(compareBy<DriverVehicle>({ it.status != "approved" }, { it.carNumber }))
                 }
+                .catch { error -> throw handleStreamError(error, "drivers/$driverId/vehicles", callerUid) }
         )
     }
 
     fun observePendingDriverVehicleRequests(): Flow<List<DriverVehicle>> = flow {
-        requireUserId()
+        val uid = requireUserId()
         emitAll(
             db.collectionGroup("vehicles")
                 .whereIn("status", listOf("pending_review", "removal_requested"))
                 .snapshots()
-                .map { snapshot -> snapshot.documents.mapNotNull { document ->
-                    document.toObject(DriverVehicle::class.java)?.copy(id = document.id)
-                }.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE } }
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { document ->
+                        runCatching {
+                            document.toObject(DriverVehicle::class.java)?.copy(id = document.id)
+                        }.getOrNull()
+                    }.sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error -> throw handleStreamError(error, "vehicles", uid) }
         )
     }
 
@@ -2093,54 +2512,245 @@ class ShuttleRepository(
         plateNumber: String,
         photos: Map<String, String>
     ): Result<String> = try {
+        val uid = requireUserId()
+        val cleanModel = vehicleModel.trim().take(100)
+        val cleanColor = vehicleColor.trim().take(40)
+        val cleanCarNumber = carNumber.trim().take(24)
+        val cleanPlateNumber = plateNumber.trim().take(32)
+        require(cleanModel.length >= 2 && cleanColor.isNotEmpty() && cleanCarNumber.isNotEmpty() && cleanPlateNumber.length >= 3) {
+            "أكمل نوع السيارة ولونها وكودها ورقم اللوحة بشكل صحيح."
+        }
         val requiredPhotoKeys = setOf("front", "rear", "left", "right", "interior")
         require(photos.keys.containsAll(requiredPhotoKeys) && requiredPhotoKeys.all { photos[it]?.startsWith("https://") == true }) {
             "ارفع صور العربية من الأمام والخلف والجانبين والصالون قبل الإرسال"
         }
-        val payload = mapOf(
-            "vehicleModel" to vehicleModel.trim(),
-            "vehicleColor" to vehicleColor.trim(),
-            "carNumber" to carNumber.trim(),
-            "plateNumber" to plateNumber.trim(),
-            "frontPhotoUrl" to photos.getValue("front"),
-            "rearPhotoUrl" to photos.getValue("rear"),
-            "leftPhotoUrl" to photos.getValue("left"),
-            "rightPhotoUrl" to photos.getValue("right"),
-            "interiorPhotoUrl" to photos.getValue("interior")
-        )
-        val response = FirebaseFunctions.getInstance("europe-west1")
-            .getHttpsCallable("submitDriverVehicle")
-            .call(payload).await().data as? Map<*, *>
-        val vehicleId = response?.get("vehicleId") as? String ?: error("لم يرجع الخادم معرف العربية")
-        Result.success(vehicleId)
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+
+        ensureApprovedDriverProfile(uid)
+        val driverId = resolveDriverDocId(uid)
+        val driverRef = db.collection("drivers").document(driverId)
+        val driverSnap = driverRef.get().await()
+        check(driverSnap.exists()) {
+            "ملف الكابتن غير مفعل بعد. تأكد من اعتماد حساب السائق أولاً."
+        }
+        val driverName = driverSnap.getString("fullName").orEmpty().take(100)
+        val driverPhone = driverSnap.getString("phoneNumber").orEmpty().take(24)
+
+        val vehiclesCol = driverRef.collection("vehicles")
+        val existingSnap = vehiclesCol.get().await()
+        val normalizedNew = cleanCarNumber.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+        val duplicate = existingSnap.documents.firstOrNull { doc ->
+            val existingCode = doc.getString("carNumber").orEmpty().trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+            val status = doc.getString("status").orEmpty()
+            val isLegacy = doc.getBoolean("isLegacy") == true
+            existingCode == normalizedNew && status !in setOf("rejected", "removed") && !isLegacy
+        }
+        if (duplicate != null) {
+            val dupStatus = duplicate.getString("status").orEmpty()
+            if (dupStatus == "pending_review") {
+                return Result.success(duplicate.id)
+            }
+            error("كود العربية مسجل بالفعل في طلباتك أو في عربياتك المعتمدة.")
+        }
+
+        val vehicleRef = vehiclesCol.document()
+        vehicleRef.set(
+            mapOf(
+                "driverId" to driverId,
+                "driverName" to driverName,
+                "driverPhone" to driverPhone,
+                "vehicleModel" to cleanModel,
+                "vehicleColor" to cleanColor,
+                "carNumber" to cleanCarNumber,
+                "plateNumber" to cleanPlateNumber,
+                "frontPhotoUrl" to photos.getValue("front").take(500),
+                "rearPhotoUrl" to photos.getValue("rear").take(500),
+                "leftPhotoUrl" to photos.getValue("left").take(500),
+                "rightPhotoUrl" to photos.getValue("right").take(500),
+                "interiorPhotoUrl" to photos.getValue("interior").take(500),
+                "status" to "pending_review",
+                "isLegacy" to false,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+        Result.success(vehicleRef.id)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.CREATE, "drivers/*/vehicles")
+        Result.failure(e)
+    }
 
     suspend fun requestDriverVehicleRemoval(vehicleId: String): Result<Unit> = try {
-        FirebaseFunctions.getInstance("europe-west1")
-            .getHttpsCallable("requestDriverVehicleRemoval")
-            .call(mapOf("vehicleId" to vehicleId)).await()
+        val uid = requireUserId()
+        require(vehicleId.isNotBlank()) { "العربية المطلوبة غير محددة." }
+        val driverId = resolveDriverDocId(uid)
+        val driverRef = db.collection("drivers").document(driverId)
+        val vehicleRef = driverRef.collection("vehicles").document(vehicleId)
+        db.runTransaction { tx ->
+            val driverSnap = tx.get(driverRef)
+            val vehicleSnap = tx.get(vehicleRef)
+            check(vehicleSnap.exists() && vehicleSnap.getString("status") == "approved") {
+                "العربية غير معتمدة أو تم إزالتها بالفعل."
+            }
+            check(driverSnap.getString("status") == "offline") {
+                "أوقف استقبال الرحلات قبل طلب إزالة العربية."
+            }
+            check(driverSnap.getString("activeVehicleId") != vehicleId) {
+                "اختر عربية أخرى للعمل قبل طلب إزالة العربية الحالية."
+            }
+            tx.update(
+                vehicleRef,
+                mapOf(
+                    "status" to "removal_requested",
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+        }.await()
         Result.success(Unit)
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "drivers/*/vehicles/$vehicleId")
+        Result.failure(e)
+    }
 
     suspend fun setActiveDriverVehicle(vehicleId: String): Result<Unit> = try {
-        FirebaseFunctions.getInstance("europe-west1")
-            .getHttpsCallable("setActiveDriverVehicle")
-            .call(mapOf("vehicleId" to vehicleId)).await()
+        val uid = requireUserId()
+        require(vehicleId.isNotBlank()) { "اختر عربية معتمدة." }
+        val driverId = resolveDriverDocId(uid)
+        val activeRidesSnap = db.collectionGroup("rides")
+            .whereEqualTo("driverId", driverId)
+            .whereIn("status", listOf(RideStatus.ASSIGNED.wireValue, RideStatus.ARRIVED.wireValue, RideStatus.IN_PROGRESS.wireValue))
+            .limit(1)
+            .get()
+            .await()
+        check(activeRidesSnap.isEmpty) { "أكمل الرحلة الحالية قبل تغيير العربية." }
+
+        val driverRef = db.collection("drivers").document(driverId)
+        val vehicleRef = driverRef.collection("vehicles").document(vehicleId)
+        db.runTransaction { tx ->
+            val driverSnap = tx.get(driverRef)
+            val vehicleSnap = tx.get(vehicleRef)
+            check(vehicleSnap.exists() && vehicleSnap.getString("status") == "approved") {
+                "لا يمكن اختيار عربية قبل اعتمادها."
+            }
+            check(driverSnap.getString("status") == "offline") {
+                "اذهب إلى وضع غير متاح قبل تغيير العربية."
+            }
+            tx.update(
+                driverRef,
+                mapOf(
+                    "activeVehicleId" to vehicleId,
+                    "carNumber" to vehicleSnap.getString("carNumber").orEmpty(),
+                    "plateNumber" to vehicleSnap.getString("plateNumber").orEmpty(),
+                    "vehicleModel" to vehicleSnap.getString("vehicleModel").orEmpty(),
+                    "vehicleColor" to vehicleSnap.getString("vehicleColor").orEmpty(),
+                    "updatedAt" to System.currentTimeMillis()
+                )
+            )
+        }.await()
+        runCatching { syncPublicDriver(driverId) }
         Result.success(Unit)
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "drivers/*")
+        Result.failure(e)
+    }
 
     suspend fun reviewDriverVehicle(vehicle: DriverVehicle, approve: Boolean, reason: String = ""): Result<Unit> = try {
-        require(vehicle.driverId.isNotBlank() && vehicle.id.isNotBlank())
-        FirebaseFunctions.getInstance("europe-west1")
-            .getHttpsCallable("reviewDriverVehicle")
-            .call(mapOf(
-                "driverId" to vehicle.driverId,
-                "vehicleId" to vehicle.id,
-                "approve" to approve,
-                "reason" to reason.trim().take(250)
-            )).await()
+        requireUserId()
+        require(vehicle.driverId.isNotBlank() && vehicle.id.isNotBlank()) {
+            "بيانات طلب العربية غير مكتملة."
+        }
+        val driverRef = db.collection("drivers").document(vehicle.driverId)
+        val vehicleRef = driverRef.collection("vehicles").document(vehicle.id)
+        val cleanReason = reason.trim().take(250)
+        var shouldSyncPublic = false
+
+        db.runTransaction { tx ->
+            val driverSnap = tx.get(driverRef)
+            val vehicleSnap = tx.get(vehicleRef)
+            check(driverSnap.exists() && vehicleSnap.exists()) { "طلب العربية غير موجود." }
+            val currentStatus = vehicleSnap.getString("status").orEmpty()
+            val activeVehicleId = driverSnap.getString("activeVehicleId").orEmpty()
+            val driverStatus = driverSnap.getString("status").orEmpty()
+
+            when (currentStatus) {
+                "pending_review" -> {
+                    if (approve) {
+                        tx.update(
+                            vehicleRef,
+                            mapOf(
+                                "status" to "approved",
+                                "rejectionReason" to null,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                        if (activeVehicleId.isBlank() || activeVehicleId == "legacy_primary") {
+                            tx.update(
+                                driverRef,
+                                mapOf(
+                                    "activeVehicleId" to vehicle.id,
+                                    "carNumber" to vehicleSnap.getString("carNumber").orEmpty(),
+                                    "plateNumber" to vehicleSnap.getString("plateNumber").orEmpty(),
+                                    "vehicleModel" to vehicleSnap.getString("vehicleModel").orEmpty(),
+                                    "vehicleColor" to vehicleSnap.getString("vehicleColor").orEmpty(),
+                                    "updatedAt" to System.currentTimeMillis()
+                                )
+                            )
+                            shouldSyncPublic = true
+                        }
+                    } else {
+                        tx.update(
+                            vehicleRef,
+                            mapOf(
+                                "status" to "rejected",
+                                "rejectionReason" to cleanReason.ifBlank { "يرجى مراجعة بيانات العربية والصور." },
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                "removal_requested" -> {
+                    if (approve) {
+                        check(driverStatus == "offline" && activeVehicleId != vehicle.id) {
+                            "لا يمكن إزالة عربية متصلة أو مختارة للعمل."
+                        }
+                        tx.update(
+                            vehicleRef,
+                            mapOf(
+                                "status" to "removed",
+                                "rejectionReason" to null,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    } else {
+                        tx.update(
+                            vehicleRef,
+                            mapOf(
+                                "status" to "approved",
+                                "rejectionReason" to cleanReason.ifBlank { "تم رفض طلب إزالة العربية." },
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+                else -> error("تمت مراجعة هذا الطلب بالفعل.")
+            }
+        }.await()
+
+        if (shouldSyncPublic) {
+            runCatching { syncPublicDriver(vehicle.driverId) }
+        }
         Result.success(Unit)
-    } catch (e: CancellationException) { throw e } catch (e: Exception) { Result.failure(e) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, "drivers/${vehicle.driverId}/vehicles/${vehicle.id}")
+        Result.failure(e)
+    }
 
     suspend fun approveDriverApplication(
         application: DriverApplication,
@@ -2159,6 +2769,10 @@ class ShuttleRepository(
 
         val appRef = db.collection("users").document(targetUid).collection("driverApplications").document("current")
         val driverRef = db.collection("drivers").document(targetUid)
+        val userEmail = runCatching {
+            application.email?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+                ?: db.collection("users").document(targetUid).get().await().getString("email")?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() }
+        }.getOrNull()
         val batch = db.batch()
         val approvedAt = application.approvedAt.takeIf { it > 0L }
             ?: if (application.status == "approved") {
@@ -2184,11 +2798,13 @@ class ShuttleRepository(
                 "userId" to targetUid,
                 "fullName" to fullName,
                 "phoneNumber" to application.phoneNumber,
+                "email" to userEmail,
                 "company" to "elfayomy",
                 "carNumber" to finalFleet,
                 "plateNumber" to application.plateNumber,
                 "vehicleModel" to application.vehicleModel.ifBlank { "سوزوكي إسبريسو" },
                 "vehicleColor" to finalColor,
+                "activeVehicleId" to "legacy_primary",
                 "nationalId" to application.nationalId,
                 "idFrontUrl" to application.idFrontUrl,
                 "idBackUrl" to application.idBackUrl,
@@ -2201,10 +2817,28 @@ class ShuttleRepository(
                 "shiftId" to "shift_06",
                 "verificationStatus" to "approved",
                 "approvedAt" to approvedAt,
+                "locationUpdatedAt" to approvedAt,
                 "updatedAt" to approvedAt
             ).filterValues { it != null }
         )
+        batch.set(
+            driverRef.collection("vehicles").document("legacy_primary"),
+            mapOf(
+                "driverId" to targetUid,
+                "driverName" to fullName,
+                "driverPhone" to application.phoneNumber,
+                "vehicleModel" to application.vehicleModel.ifBlank { "سوزوكي إسبريسو" },
+                "vehicleColor" to finalColor,
+                "carNumber" to finalFleet,
+                "plateNumber" to application.plateNumber,
+                "status" to "approved",
+                "isLegacy" to true,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        )
         batch.commit().await()
+        runCatching { syncPublicDriver(targetUid) }
         Result.success(Unit)
     } catch (e: CancellationException) {
         throw e
@@ -2573,7 +3207,7 @@ class ShuttleRepository(
             val document = com.itextpdf.layout.Document(pdf)
             
             // Embed the bundled Arabic-capable font for PDF viewers that lack Arabic fonts.
-            val arabicFontBytes = context.resources.openRawResource(R.font.cairo).use { it.readBytes() }
+            val arabicFontBytes = context.resources.openRawResource(R.font.cairo_regular).use { it.readBytes() }
             val font = com.itextpdf.kernel.font.PdfFontFactory.createFont(
                 arabicFontBytes,
                 com.itextpdf.io.font.PdfEncodings.IDENTITY_H,
@@ -2829,4 +3463,245 @@ class ShuttleRepository(
         }
         return uri
     }
+
+    fun observeAllFleetDriversForAdmin(): Flow<List<ShuttleDriver>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("drivers")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        runCatching { doc.toObject(ShuttleDriver::class.java)?.copy(id = doc.id) }.getOrNull()
+                    }.sortedWith(
+                        compareByDescending<ShuttleDriver> { it.status in setOf("available", "busy") }
+                            .thenByDescending { it.verificationStatus == "approved" }
+                            .thenByDescending { it.updatedAt }
+                    )
+                }
+                .catch { error -> throw handleStreamError(error, "drivers", uid) }
+        )
+    }
+
+    fun observeAllUsersForAdmin(): Flow<List<ResidentProfile>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("users")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.documents.mapNotNull { doc ->
+                        runCatching {
+                            doc.toObject(
+                                ResidentProfile::class.java,
+                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                            )?.copy(id = doc.id)
+                        }.getOrNull()
+                    }.sortedByDescending { it.boundAt ?: it.updatedAt?.toDate()?.time ?: 0L }
+                }
+                .catch { error -> throw handleStreamError(error, "users", uid) }
+        )
+    }
+
+    suspend fun ensureAndVerifyDeviceBinding(): Result<DeviceLockState> = try {
+        val user = auth.currentUser ?: return Result.success(DeviceLockState.Idle)
+        val uid = user.uid
+        val deviceId = DeviceBindingManager.getOrCreateDeviceId(context)
+        val deviceLabel = DeviceBindingManager.getDeviceLabel()
+        val rawEmail = DeviceBindingManager.normalizeEmail(user.email)
+
+        if (DeviceBindingManager.isAdminExempt(rawEmail)) {
+            return Result.success(DeviceLockState.Unlocked)
+        }
+
+        val now = System.currentTimeMillis()
+        val userRef = db.collection("users").document(uid)
+        val userSnap = runCatching { userRef.get().await() }.getOrNull()
+        val effectiveEmail = rawEmail.ifBlank {
+            DeviceBindingManager.normalizeEmail(userSnap?.getString("email"))
+        }
+
+        if (effectiveEmail.isNotBlank()) {
+            val emailHash = DeviceBindingManager.hashEmail(effectiveEmail)
+            val lockRef = db.collection("email_device_locks").document(emailHash)
+            val lockSnap = runCatching { lockRef.get().await() }.getOrNull()
+            val boundDevice = lockSnap?.getString("boundDeviceId")?.takeIf { it.isNotBlank() }
+            if (boundDevice != null && boundDevice != deviceId) {
+                val boundLabel = lockSnap.getString("boundDeviceLabel").orEmpty().ifBlank { "جهاز آخر مسجل" }
+                val boundAt = lockSnap.getLong("boundAt") ?: now
+                return Result.success(DeviceLockState.Locked(effectiveEmail, boundLabel, boundAt))
+            }
+
+            if (boundDevice == null) {
+                if (lockSnap?.exists() == true) {
+                    lockRef.update(
+                        mapOf(
+                            "ownerUid" to uid,
+                            "boundDeviceId" to deviceId,
+                            "boundDeviceLabel" to deviceLabel,
+                            "boundAt" to now,
+                            "updatedAt" to now
+                        )
+                    ).await()
+                } else {
+                    lockRef.set(
+                        mapOf(
+                            "emailHash" to emailHash,
+                            "email" to effectiveEmail,
+                            "ownerUid" to uid,
+                            "boundDeviceId" to deviceId,
+                            "boundDeviceLabel" to deviceLabel,
+                            "boundAt" to now,
+                            "updatedAt" to now
+                        )
+                    ).await()
+                }
+            }
+
+            if (userSnap?.exists() == true) {
+                val existingUserBound = userSnap.getString("boundDeviceId")?.takeIf { it.isNotBlank() }
+                if (existingUserBound != null && existingUserBound != deviceId) {
+                    val boundLabel = userSnap.getString("boundDeviceLabel").orEmpty().ifBlank { "جهاز آخر مسجل" }
+                    val boundAt = userSnap.getLong("boundAt") ?: now
+                    return Result.success(DeviceLockState.Locked(effectiveEmail, boundLabel, boundAt))
+                }
+                if (existingUserBound == null) {
+                    runCatching {
+                        userRef.update(
+                            mapOf(
+                                "boundDeviceId" to deviceId,
+                                "boundDeviceLabel" to deviceLabel,
+                                "boundDeviceEmail" to effectiveEmail,
+                                "boundAt" to now,
+                                "lastLoginMethod" to "google",
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            return Result.success(DeviceLockState.Unlocked)
+        }
+
+        // Phone-only user device check
+        if (userSnap?.exists() == true) {
+            val existingUserBound = userSnap.getString("boundDeviceId")?.takeIf { it.isNotBlank() }
+            if (existingUserBound != null && existingUserBound != deviceId) {
+                val identifier = userSnap.getString("phoneNumber").orEmpty().ifBlank { userSnap.getString("displayName").orEmpty() }
+                val boundLabel = userSnap.getString("boundDeviceLabel").orEmpty().ifBlank { "جهاز آخر مسجل" }
+                val boundAt = userSnap.getLong("boundAt") ?: now
+                return Result.success(DeviceLockState.Locked(identifier, boundLabel, boundAt))
+            }
+            if (existingUserBound == null) {
+                runCatching {
+                    userRef.update(
+                        mapOf(
+                            "boundDeviceId" to deviceId,
+                            "boundDeviceLabel" to deviceLabel,
+                            "boundAt" to now,
+                            "lastLoginMethod" to "phone",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+        }
+        Result.success(DeviceLockState.Unlocked)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.e("ShuttleRepository", "verifyDeviceBinding failed", e)
+        Result.failure(e)
+    }
+
+    suspend fun adminUnlockUserDevice(profile: ResidentProfile): Result<Unit> = try {
+        requireUserId()
+        val now = System.currentTimeMillis()
+        val userRef = db.collection("users").document(profile.userId)
+        userRef.update(
+            mapOf(
+                "boundDeviceId" to null,
+                "boundDeviceLabel" to null,
+                "boundDeviceEmail" to null,
+                "boundAt" to null,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        val candidateEmails = listOfNotNull(profile.boundDeviceEmail, profile.email)
+            .map { DeviceBindingManager.normalizeEmail(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+        for (email in candidateEmails) {
+            val lockRef = db.collection("email_device_locks").document(DeviceBindingManager.hashEmail(email))
+            runCatching {
+                val snap = lockRef.get().await()
+                if (snap.exists()) {
+                    lockRef.update(
+                        mapOf(
+                            "boundDeviceId" to null,
+                            "boundDeviceLabel" to null,
+                            "boundAt" to null,
+                            "updatedAt" to now
+                        )
+                    ).await()
+                }
+            }
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Result.failure(e)
+    }
+
+    suspend fun deleteAllSafetyAudioRecordings(): Result<SafetyPurgeSummary> = withContext(Dispatchers.IO) {
+        try {
+            val uid = requireUserId()
+            var firestoreDeleted = 0
+            while (true) {
+                val snap = db.collection("admin_safety_recordings").limit(300).get().await()
+                if (snap.isEmpty) break
+                val batch = db.batch()
+                snap.documents.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+                firestoreDeleted += snap.size()
+            }
+
+            var cloudinaryDeleted = 0
+            var cloudinaryMsg: String? = null
+            val token = runCatching { auth.currentUser?.getIdToken(true)?.await()?.token }.getOrNull()
+            if (!token.isNullOrBlank()) {
+                val endpoint = "https://europe-west1-elfayomy-8a5b1.cloudfunctions.net/deleteAllSafetyRecordingsCloudinary"
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .addHeader("Authorization", "Bearer $token")
+                    .post("{}".toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
+                    .build()
+                runCatching {
+                    sharedUploadClient.newCall(request).execute().use { resp ->
+                        val raw = resp.body?.string().orEmpty()
+                        val json = runCatching { JSONObject(raw) }.getOrNull()
+                        cloudinaryDeleted = json?.optInt("cloudinaryDeleted", 0) ?: 0
+                        val serverFs = json?.optInt("firestoreDeleted", 0) ?: 0
+                        firestoreDeleted += serverFs
+                        cloudinaryMsg = json?.optString("message")?.takeIf { it.isNotBlank() }
+                    }
+                }.onFailure { err ->
+                    Log.w("ShuttleRepository", "Cloudinary purge endpoint unreachable for $uid: ${err.message}")
+                    cloudinaryMsg = "تم تصفير قاعدة البيانات بنجاح. لتصفير ملفات Cloudinary تلقائياً يلزم نشر الدالة السحابية وتهيئة مفاتيح Cloudinary Admin."
+                }
+            }
+            Result.success(
+                SafetyPurgeSummary(
+                    firestoreDeletedCount = firestoreDeleted,
+                    cloudinaryDeletedCount = cloudinaryDeleted,
+                    cloudinaryMessage = cloudinaryMsg
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
 }
+

@@ -402,10 +402,39 @@ internal fun DreamlandGoogleMap3D(
         }
     }
 
+    var last3DTrackCenter by remember(assignedDriverId, activeRideStatus) { mutableStateOf<LatLng?>(null) }
+
     // Smooth camera framing for pickup/destination or active assigned shuttle
-    LaunchedEffect(map3D, pickup.id, destination.id, assignedDriverId, activeRideStatus) {
+    LaunchedEffect(map3D, pickup.id, destination.id, assignedDriverId, activeRideStatus, renderedCars) {
         val map = map3D ?: return@LaunchedEffect
         val assignedCar = renderedCars.firstOrNull { it.key == assignedDriverId || it.isAssigned }
+        val activeTracking = activeRideStatus in setOf(RideStatus.ASSIGNED, RideStatus.IN_PROGRESS)
+        if (activeTracking && assignedCar != null) {
+            val prev = last3DTrackCenter
+            if (prev != null && approxDistanceMeters(prev, assignedCar.position) < 20.0) {
+                return@LaunchedEffect
+            }
+            last3DTrackCenter = assignedCar.position
+            runCatching {
+                map.flyCameraTo(
+                    flyToOptions {
+                        endCamera = camera {
+                            center = latLngAltitude {
+                                latitude = assignedCar.position.latitude
+                                longitude = assignedCar.position.longitude
+                                altitude = 0.0
+                            }
+                            heading = assignedCar.heading.toDouble()
+                            tilt = 60.0
+                            range = 950.0
+                        }
+                        durationInMillis = 900L
+                    }
+                )
+            }
+            return@LaunchedEffect
+        }
+
         val p1 = if (activeRideStatus == RideStatus.ASSIGNED && assignedCar != null) {
             assignedCar.position
         } else {

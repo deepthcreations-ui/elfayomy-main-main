@@ -5,7 +5,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.audio.AppSoundCue
+import com.example.data.auth.DeviceLockState
 import com.example.data.model.AddressCategory
+import com.example.data.model.ChatTypingStatus
 import com.example.data.model.DriverApplication
 import com.example.data.model.DriverVehicle
 import com.example.data.model.DriverGoalSettings
@@ -25,14 +27,17 @@ import com.example.data.model.SavedAddress
 import com.example.data.model.ShuttleFleetCar
 import com.example.data.model.ShuttleDriver
 import com.example.data.model.VehicleTier
+import com.example.data.notifications.ActiveChatTracker
 import com.example.data.repository.ShuttleRepository
 import com.example.data.safety.SafetyAudioRecorder
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.messaging.FirebaseMessaging
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -134,9 +139,15 @@ class ShuttleViewModel(
     private val _fleetCars = MutableStateFlow<List<ShuttleFleetCar>>(emptyList())
     val fleetCars: StateFlow<List<ShuttleFleetCar>> = _fleetCars.asStateFlow()
 
-    private val _rideAlertEvents = MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+    private val _rideAlertEvents = MutableSharedFlow<Pair<String, String>>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val rideAlertEvents: SharedFlow<Pair<String, String>> = _rideAlertEvents.asSharedFlow()
-    private val _soundCueEvents = MutableSharedFlow<AppSoundCue>(extraBufferCapacity = 8)
+    private val _soundCueEvents = MutableSharedFlow<AppSoundCue>(
+        extraBufferCapacity = 12,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
     val soundCueEvents: SharedFlow<AppSoundCue> = _soundCueEvents.asSharedFlow()
 
     private val notifiedApproachingRideIds = mutableSetOf<String>()
@@ -159,10 +170,29 @@ class ShuttleViewModel(
     private val _dismissedRatingRideIds = MutableStateFlow<Set<String>>(emptySet())
     private val _driverMapRecenterTrigger = MutableStateFlow(0)
     private val _isChatSheetOpen = MutableStateFlow(false)
+    private val _preferredChatRole = MutableStateFlow<String?>(null)
     private val _unreadChatCount = MutableStateFlow(0)
+    private val _chatError = MutableStateFlow<String?>(null)
+    val chatErrorState: StateFlow<String?> = _chatError.asStateFlow()
+    private val _isSendingChatMessage = MutableStateFlow(false)
+    val isSendingChatMessageState: StateFlow<Boolean> = _isSendingChatMessage.asStateFlow()
+    private val _pendingChatMessages = MutableStateFlow<List<RideChatMessage>>(emptyList())
+    private val _chatStreamRetry = MutableStateFlow(0)
+    private val _chatPageLimit = MutableStateFlow(60)
+    private val _hasMoreChatMessages = MutableStateFlow(false)
+    val hasMoreChatMessagesState: StateFlow<Boolean> = _hasMoreChatMessages.asStateFlow()
+    private val _isLoadingOlderChat = MutableStateFlow(false)
+    val isLoadingOlderChatState: StateFlow<Boolean> = _isLoadingOlderChat.asStateFlow()
+    private val _adminRatingsRetry = MutableStateFlow(0)
+    private val _deviceLockState = MutableStateFlow<DeviceLockState>(DeviceLockState.Checking)
+    val deviceLockState: StateFlow<DeviceLockState> = _deviceLockState.asStateFlow()
     private val seenChatMessageIds = mutableSetOf<String>()
     private var activeChatRideKey: String? = null
     private var chatInitialSnapshotLoaded = false
+    private var typingDebounceJob: Job? = null
+    private var typingIdleClearJob: Job? = null
+    private var lastTypingSentAtMs: Long = 0L
+    private var isLocalTypingActive = false
 
     val profileState: StateFlow<UiState<ResidentProfile?>> = repository.observeProfile(currentUserId)
         .map<ResidentProfile?, UiState<ResidentProfile?>> { UiState.Success(it) }
@@ -245,6 +275,18 @@ class ShuttleViewModel(
     val driverProfileState: StateFlow<ShuttleDriver?> = _driverProfile.asStateFlow()
     val driverVehiclesState: StateFlow<List<DriverVehicle>> = _driverVehicles.asStateFlow()
     val fleetDriversState: StateFlow<List<ShuttleDriver>> = _fleetDrivers.asStateFlow()
+    val adminFleetDriversState: StateFlow<List<ShuttleDriver>> = repository.observeAllFleetDriversForAdmin()
+        .catch { error ->
+            Log.w(TAG, "Admin fleet drivers stream error", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    val allUsersForAdminState: StateFlow<List<ResidentProfile>> = repository.observeAllUsersForAdmin()
+        .catch { error ->
+            Log.w(TAG, "Admin users stream error", error)
+            emit(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
     val searchingRidesState: StateFlow<List<RideBooking>> = _searchingRides.asStateFlow()
     val searchingRidesErrorState: StateFlow<String?> = _searchingRidesError.asStateFlow()
     val declinedRideIdsState: StateFlow<Set<String>> = _declinedRideIds.asStateFlow()
@@ -260,13 +302,16 @@ class ShuttleViewModel(
         repository.observeAllDriverApplications()
             .onStart { _adminApplicationsErrorState.value = null }
             .catch { error ->
-                Log.e(TAG, "Admin driver application query failed", error)
-                _adminApplicationsErrorState.value = when ((error as? FirebaseFirestoreException)?.code) {
+                val fsErr = unwrapFirestoreException(error)
+                if (fsErr == null && error is CancellationException) throw error
+                Log.e(TAG, "Admin driver application query failed", fsErr ?: error)
+                _adminApplicationsErrorState.value = when (fsErr?.code) {
                     FirebaseFirestoreException.Code.PERMISSION_DENIED ->
                         "لا يملك حساب Google الحالي صلاحية إدارة طلبات السائقين. سجّل الدخول بحساب الإدارة المصرّح به."
                     FirebaseFirestoreException.Code.UNAVAILABLE ->
                         "تعذر الاتصال بالخادم لعرض طلبات الانضمام. تحقق من الإنترنت وحاول مجدداً."
-                    else -> "تعذر تحميل طلبات الانضمام. أعد فتح لوحة الإدارة وحاول مجدداً."
+                    else -> (fsErr?.message ?: error.message)?.takeIf { it.isNotBlank() }
+                        ?: "تعذر تحميل طلبات الانضمام. أعد فتح لوحة الإدارة وحاول مجدداً."
                 }
                 emit(emptyList())
             }
@@ -286,8 +331,10 @@ class ShuttleViewModel(
         repository.observeSafetyAudioRecordings()
             .onStart { _adminSafetyRecordingsErrorState.value = null }
             .catch { error ->
-                Log.e(TAG, "Admin safety recording query failed", error)
-                _adminSafetyRecordingsErrorState.value = when ((error as? FirebaseFirestoreException)?.code) {
+                val fsErr = unwrapFirestoreException(error)
+                if (fsErr == null && error is CancellationException) throw error
+                Log.e(TAG, "Admin safety recording query failed", fsErr ?: error)
+                _adminSafetyRecordingsErrorState.value = when (fsErr?.code) {
                     FirebaseFirestoreException.Code.PERMISSION_DENIED -> "حساب الإدارة لا يملك صلاحية قراءة تسجيلات الأمان."
                     FirebaseFirestoreException.Code.UNAVAILABLE -> "تعذر الاتصال لتحميل تسجيلات الأمان."
                     else -> "تعذر تحميل تسجيلات الأمان. تحقق من اتصال الإنترنت ثم أعد المحاولة."
@@ -305,8 +352,10 @@ class ShuttleViewModel(
         repository.observeAdminCompletedRides()
             .map<List<RideBooking>, UiState<List<RideBooking>>> { UiState.Success(it) }
             .catch { error ->
-                Log.w(TAG, "Admin completed rides query failed", error)
-                val msg = when ((error as? FirebaseFirestoreException)?.code) {
+                val fsErr = unwrapFirestoreException(error)
+                if (fsErr == null && error is CancellationException) throw error
+                Log.w(TAG, "Admin completed rides query failed", fsErr ?: error)
+                val msg = when (fsErr?.code) {
                     FirebaseFirestoreException.Code.PERMISSION_DENIED -> "حساب الإدارة لا يملك صلاحية قراءة الرحلات المكتملة."
                     FirebaseFirestoreException.Code.UNAVAILABLE -> "تعذر الاتصال لتحميل تقارير الأداء."
                     else -> "تعذر تحميل الرحلات المكتملة. تحقق من الاتصال ثم أعد المحاولة."
@@ -347,63 +396,221 @@ class ShuttleViewModel(
     private val _adminRatingsErrorState = MutableStateFlow<String?>(null)
     val adminRatingsErrorState: StateFlow<String?> = _adminRatingsErrorState.asStateFlow()
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val adminRatingsState: StateFlow<List<RideRating>> =
-        repository.observeAdminRideRatings()
-            .onStart { _adminRatingsErrorState.value = null }
-            .catch { error ->
-                Log.e(TAG, "Admin ride ratings query failed", error)
-                _adminRatingsErrorState.value = when ((error as? FirebaseFirestoreException)?.code) {
-                    FirebaseFirestoreException.Code.PERMISSION_DENIED -> "حساب الإدارة لا يملك صلاحية قراءة تقييمات السائقين."
-                    FirebaseFirestoreException.Code.UNAVAILABLE -> "تعذر الاتصال لتحميل التقييمات."
-                    else -> "تعذر تحميل التقييمات الآن."
-                }
-                emit(emptyList())
+        _adminRatingsRetry
+            .flatMapLatest {
+                repository.observeAdminRideRatings()
+                    .onStart { _adminRatingsErrorState.value = null }
+                    .catch { error ->
+                        val fsErr = unwrapFirestoreException(error)
+                        if (fsErr == null && error is CancellationException) throw error
+                        Log.e(TAG, "Admin ride ratings query failed", fsErr ?: error)
+                        _adminRatingsErrorState.value = when (fsErr?.code) {
+                            FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                                "حساب الإدارة لا يملك صلاحية قراءة تقييمات السائقين. تأكد من تسجيل الدخول بحساب الإدارة المعتمد."
+                            FirebaseFirestoreException.Code.UNAVAILABLE ->
+                                "تعذر الاتصال بالخادم لتحميل التقييمات. تحقق من الإنترنت وأعد المحاولة."
+                            else -> fsErr?.message?.takeIf { it.isNotBlank() }
+                                ?: error.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "تعذر تحميل التقييمات الآن."
+                        }
+                        emit(emptyList())
+                    }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private val activeChatRideFlow: StateFlow<RideBooking?> =
-        combine(ridesState, _driverRides) { riderUi, driverRides ->
+        combine(ridesState, _driverRides, _preferredChatRole) { riderUi, driverRides, preferredRole ->
             val activeStatuses = setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
-            driverRides.firstOrNull { it.statusEnum in activeStatuses }
-                ?: (riderUi as? UiState.Success)?.data?.firstOrNull { it.statusEnum in activeStatuses }
+            val riderActive = (riderUi as? UiState.Success)?.data?.firstOrNull { it.statusEnum in activeStatuses }
+            val driverActive = driverRides.firstOrNull { it.statusEnum in activeStatuses }
+            when (preferredRole) {
+                "passenger" -> riderActive ?: driverActive
+                "driver" -> driverActive ?: riderActive
+                else -> driverActive ?: riderActive
+            }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
+    val activeChatCanSendState: StateFlow<Boolean> = activeChatRideFlow
+        .map { ride ->
+            ride?.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
     @OptIn(ExperimentalCoroutinesApi::class)
-    val activeRideMessagesState: StateFlow<List<RideChatMessage>> =
-        activeChatRideFlow
-            .distinctUntilChanged { old, new -> old?.id == new?.id && old?.userId == new?.userId }
+    private val confirmedRideMessagesFlow: StateFlow<Pair<String?, List<RideChatMessage>>?> =
+        combine(
+            activeChatRideFlow.distinctUntilChanged { old, new -> old?.id == new?.id && old?.userId == new?.userId },
+            _chatStreamRetry,
+            _chatPageLimit
+        ) { ride, _, limit -> ride to limit }
+            .flatMapLatest { (ride, limit) ->
+                if (ride == null) {
+                    _chatError.value = null
+                    _hasMoreChatMessages.value = false
+                    _isLoadingOlderChat.value = false
+                    flowOf(null to emptyList())
+                } else {
+                    val rideKey = "${ride.userId}:${ride.id}"
+                    repository.observeRideMessages(ride.userId, ride.id, pageLimit = limit)
+                        .onStart { _chatError.value = null }
+                        .map<Pair<List<RideChatMessage>, Boolean>, Pair<String?, List<RideChatMessage>>?> { (msgs, hasMore) ->
+                            _chatError.value = null
+                            _hasMoreChatMessages.value = hasMore
+                            _isLoadingOlderChat.value = false
+                            rideKey to msgs
+                        }
+                        .catch { error ->
+                            _isLoadingOlderChat.value = false
+                            val fsErr = unwrapFirestoreException(error)
+                            if (fsErr == null && error is CancellationException) throw error
+                            Log.e(TAG, "observeRideMessages failed for $rideKey", fsErr ?: error)
+                            _chatError.value = when (fsErr?.code) {
+                                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                                    "تعذر تحميل المحادثة بسبب الصلاحيات. تأكد من تحديث قواعد Firestore وحسابك."
+                                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                                    "تعذر الاتصال بالخادم لتحميل الرسائل. تحقق من الإنترنت وأعد المحاولة."
+                                else -> "تعذر تحميل رسائل المحادثة حالياً."
+                            }
+                            emit(null)
+                        }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val chatTypingStatusesFlow: StateFlow<List<ChatTypingStatus>> =
+        combine(
+            activeChatRideFlow.distinctUntilChanged { old, new -> old?.id == new?.id && old?.userId == new?.userId },
+            _chatStreamRetry
+        ) { ride, _ -> ride }
             .flatMapLatest { ride ->
-                if (ride == null) flowOf(emptyList())
-                else repository.observeRideMessages(ride.userId, ride.id).catch { emit(emptyList()) }
+                if (ride == null) {
+                    flowOf(emptyList())
+                } else {
+                    repository.observeTypingStatus(ride.userId, ride.id)
+                        .catch { emit(emptyList()) }
+                }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val typingClockFlow = kotlinx.coroutines.flow.flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(1_500L)
+        }
+    }
+
+    val isPeerTypingState: StateFlow<Boolean> =
+        combine(chatTypingStatusesFlow, _preferredChatRole, typingClockFlow) { statuses, preferredRole, nowMs ->
+            statuses.any { status ->
+                val isPeer = status.userId != currentUserId ||
+                    (preferredRole != null && status.userRole != preferredRole)
+                val tsMs = status.lastTypingAt?.toDate()?.time ?: 0L
+                val isFresh = tsMs == 0L || (nowMs - tsMs) in -2_000L..6_500L
+                status.isTyping && isPeer && isFresh
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), false)
+
+    val activeRideMessagesState: StateFlow<List<RideChatMessage>> =
+        combine(activeChatRideFlow, confirmedRideMessagesFlow, _pendingChatMessages) { ride, snapshotPair, pending ->
+            val currentRideKey = ride?.let { "${it.userId}:${it.id}" }
+            val confirmed = if (snapshotPair != null && snapshotPair.first == currentRideKey) {
+                snapshotPair.second
+            } else {
+                emptyList()
+            }
+            val confirmedIds = confirmed.map { it.id }.toSet()
+            val confirmedClientIds = confirmed.mapNotNull { it.clientMsgId.takeIf(String::isNotBlank) }.toSet()
+            val ridePending = pending.filter { msg ->
+                ride != null && msg.rideId == ride.id &&
+                    msg.id !in confirmedIds &&
+                    (msg.clientMsgId.isBlank() || msg.clientMsgId !in confirmedClientIds)
+            }
+            confirmed + ridePending
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     init {
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+                if (!token.isNullOrBlank()) {
+                    viewModelScope.launch { repository.registerCurrentFcmToken(token) }
+                }
+            }
+        }
         viewModelScope.launch {
-            combine(activeChatRideFlow, activeRideMessagesState) { ride, msgs -> ride to msgs }
-                .collect { (ride, msgs) ->
+            combine(activeChatRideFlow, confirmedRideMessagesFlow) { ride, snapshotPair -> ride to snapshotPair }
+                .collect { (ride, snapshotPair) ->
                     val rideKey = ride?.let { "${it.userId}:${it.id}" }
                     if (rideKey != activeChatRideKey) {
                         activeChatRideKey = rideKey
                         chatInitialSnapshotLoaded = false
                         seenChatMessageIds.clear()
                         _unreadChatCount.value = 0
+                        _pendingChatMessages.value = emptyList()
+                        _chatError.value = null
+                        _chatPageLimit.value = 60
+                        _hasMoreChatMessages.value = false
+                        _isLoadingOlderChat.value = false
+                        ActiveChatTracker.setOpenChat(if (_isChatSheetOpen.value) ride?.id else null)
                     }
-                    if (rideKey == null) return@collect
+                    if (ride == null || rideKey == null) return@collect
+                    // Only treat emissions matching the current ride as a real Firestore snapshot
+                    if (snapshotPair == null || snapshotPair.first != rideKey) return@collect
+                    val msgs = snapshotPair.second
+                    val preferredRole = _preferredChatRole.value
+                    fun isPeerMessage(msg: RideChatMessage): Boolean =
+                        msg.senderId != currentUserId || (preferredRole != null && msg.senderRole != preferredRole)
+
+                    // Automatically update delivery/read receipts for peer messages
+                    val peerMessages = msgs.filter(::isPeerMessage)
+                    if (_isChatSheetOpen.value) {
+                        val unreadPeerMsgs = peerMessages.filter { it.status != "read" || it.readAt == null }
+                        if (unreadPeerMsgs.isNotEmpty()) {
+                            val readerRole = preferredRole ?: if (ride.userId == currentUserId) "passenger" else "driver"
+                            launch {
+                                repository.markMessagesRead(ride.userId, ride.id, unreadPeerMsgs, readerRole)
+                            }
+                        }
+                    } else {
+                        val undeliveredPeerMsgs = peerMessages.filter { it.status == "sent" && it.deliveredAt == null }
+                        if (undeliveredPeerMsgs.isNotEmpty()) {
+                            launch {
+                                repository.markMessagesDelivered(ride.userId, ride.id, undeliveredPeerMsgs)
+                            }
+                        }
+                    }
+
                     if (!chatInitialSnapshotLoaded) {
+                        val recentCutoffMs = System.currentTimeMillis() - 90_000L
+                        val recentUnread = msgs.filter { msg ->
+                            isPeerMessage(msg) &&
+                                msg.status != "read" &&
+                                (msg.createdAt?.toDate()?.time ?: Long.MAX_VALUE) >= recentCutoffMs
+                        }
                         seenChatMessageIds += msgs.map { it.id }
                         chatInitialSnapshotLoaded = true
+                        if (recentUnread.isNotEmpty() && !_isChatSheetOpen.value) {
+                            _unreadChatCount.update { it + recentUnread.size }
+                            val latest = recentUnread.last()
+                            val alertTitle = "رسالة جديدة من ${latest.senderName}"
+                            _rideAlertEvents.tryEmit(alertTitle to latest.text)
+                            repository.addRideNotification(alertTitle, latest.text, "ride")
+                        }
                         return@collect
                     }
                     val unseenFromPeer = msgs.filter { msg ->
-                        msg.id !in seenChatMessageIds && msg.senderId != currentUserId
+                        msg.id !in seenChatMessageIds && isPeerMessage(msg)
                     }
                     if (unseenFromPeer.isNotEmpty()) {
                         seenChatMessageIds += unseenFromPeer.map { it.id }
                         if (!_isChatSheetOpen.value) {
                             _unreadChatCount.update { it + unseenFromPeer.size }
                             val latest = unseenFromPeer.last()
-                            _rideAlertEvents.tryEmit("رسالة جديدة من ${latest.senderName}" to latest.text)
+                            val alertTitle = "رسالة جديدة من ${latest.senderName}"
+                            _rideAlertEvents.tryEmit(alertTitle to latest.text)
+                            repository.addRideNotification(alertTitle, latest.text, "ride")
                         }
                     }
                     seenChatMessageIds += msgs.map { it.id }
@@ -451,101 +658,21 @@ class ShuttleViewModel(
             }
         }
         viewModelScope.launch {
+            repository.observeDriverProfile(currentUserId)
+                .catch { error -> Log.w(TAG, "Driver profile stream error", error); emit(null) }
+                .collect { driverDoc ->
+                    _driverProfile.value = driverDoc
+                    if (driverDoc?.verificationStatus == "approved") {
+                        startApprovedDriverListeners()
+                    }
+                }
+        }
+        viewModelScope.launch {
             driverApplicationState.collect { state ->
                 val app = (state as? UiState.Success)?.data
                 if (app?.status == "approved") {
                     repository.ensureApprovedDriverProfile(currentUserId)
-                    if (!driverRideListenerStarted) {
-                        driverRideListenerStarted = true
-                        launch {
-                            repository.observeDriverRides(currentUserId)
-                                .catch { error -> Log.w(TAG, "Driver rides stream error", error); emit(emptyList()) }
-                                .collect { _driverRides.value = it }
-                        }
-                        launch {
-                            repository.observeDriverProfile(currentUserId)
-                                .catch { error -> Log.w(TAG, "Driver profile stream error", error); emit(null) }
-                                .collect { _driverProfile.value = it }
-                        }
-                        launch {
-                            kotlinx.coroutines.flow.combine(_driverProfile, _driverRides) { prof, rides ->
-                                val hasActive = rides.any {
-                                    it.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
-                                }
-                                (prof?.status == "busy") && !hasActive
-                            }.collect { shouldHeal ->
-                                if (shouldHeal) {
-                                    delay(1_500L)
-                                    val stillIdle = _driverProfile.value?.status == "busy" && _driverRides.value.none {
-                                        it.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
-                                    }
-                                    if (stillIdle) {
-                                        repository.releaseDriverBusyIfIdle(currentUserId)
-                                    }
-                                }
-                            }
-                        }
-                        if (!driverVehicleListenerStarted) {
-                            driverVehicleListenerStarted = true
-                            launch {
-                                repository.observeDriverVehicles(currentUserId)
-                                    .catch { error -> Log.w(TAG, "Driver vehicles stream error", error); emit(emptyList()) }
-                                    .collect { _driverVehicles.value = it }
-                            }
-                        }
-                        launch {
-                            var requestListener: Job? = null
-                            _searchingRidesRetry.collect {
-                                requestListener?.cancelAndJoin()
-                                requestListener = launch {
-                                    var hasInitialRequestSnapshot = false
-                                    val seenRequestIds = mutableSetOf<String>()
-                                    repository.observeSearchingRides()
-                                        .retryWhen { cause, attempt ->
-                                            val firestoreError = unwrapFirestoreException(cause)
-                                            when {
-                                                firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && attempt == 0L -> {
-                                                    repository.refreshAuthToken()
-                                                    delay(400L)
-                                                    true
-                                                }
-                                                firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE -> {
-                                                    _searchingRidesError.value = "الاتصال بخدمة الرحلات غير متاح الآن؛ جاري إعادة المحاولة."
-                                                    delay((1_000L * (1L shl attempt.coerceAtMost(5L).toInt())).coerceAtMost(30_000L))
-                                                    true
-                                                }
-                                                else -> false
-                                            }
-                                        }
-                                        .onEach { _searchingRidesError.value = null }
-                                        .catch { error ->
-                                            val firestoreError = unwrapFirestoreException(error)
-                                            Log.e(TAG, "Searching rides stream error", firestoreError ?: error)
-                                            _searchingRidesError.value = when (firestoreError?.code) {
-                                                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                                                    "تعذر قراءة الطلبات (PERMISSION_DENIED). تأكد من نشر قواعد Firestore وأن صلاحية السائق مفعّلة ثم سجّل الخروج والدخول."
-                                                FirebaseFirestoreException.Code.UNAVAILABLE ->
-                                                    "الاتصال بخدمة الرحلات غير متاح (UNAVAILABLE). تحقق من الإنترنت ثم أعد المحاولة."
-                                                FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
-                                                    "فهرس طلبات الرحلات ما زال قيد التجهيز. اترك الشاشة مفتوحة ثم أعد المحاولة بعد قليل."
-                                                else -> "تعذر تحميل الطلبات (${firestoreError?.code?.name ?: error.javaClass.simpleName}). اضغط إعادة المحاولة."
-                                            }
-                                            emit(emptyList())
-                                        }
-                                        .collect { rides ->
-                                            _allSearchingRides.value = rides
-                                            val eligible = eligibleDriverRequests(rides, System.currentTimeMillis())
-                                            if (hasInitialRequestSnapshot && eligible.any { seenRequestIds.add(it.id) }) {
-                                                _soundCueEvents.tryEmit(AppSoundCue.NEW_RIDE_REQUEST)
-                                            }
-                                            seenRequestIds += eligible.map { it.id }
-                                            hasInitialRequestSnapshot = true
-                                            _searchingRides.value = eligible
-                                        }
-                                }
-                            }
-                        }
-                    }
+                    startApprovedDriverListeners()
                 }
             }
         }
@@ -993,7 +1120,16 @@ class ShuttleViewModel(
             } else Result.failure(error!!)
             _bookingState.update { it.copy(isMutating = false) }
             if (result.isSuccess) showToast("تم إرسال بيانات العربية وصورها للمراجعة الإدارية")
-            else showToast(result.exceptionOrNull()?.localizedMessage ?: "تعذر إرسال طلب العربية", isError = true)
+            else {
+                val err = result.exceptionOrNull()
+                val raw = err?.localizedMessage.orEmpty()
+                val friendly = when {
+                    raw.contains("NOT_FOUND", ignoreCase = true) || raw.equals("not found", ignoreCase = true) ->
+                        "تعذر إتمام إرسال العربية (لم يتم العثور على ملف السائق أو خدمة الصور)."
+                    else -> friendlyDriverError(err, "تعذر إرسال طلب العربية")
+                }
+                showToast(friendly, isError = true)
+            }
         }
     }
 
@@ -1149,30 +1285,169 @@ class ShuttleViewModel(
         }
     }
 
-    fun setChatSheetOpen(open: Boolean) {
-        _isChatSheetOpen.value = open
-        if (open) {
-            seenChatMessageIds += activeRideMessagesState.value.map { it.id }
-            _unreadChatCount.value = 0
+    fun setChatPortalRole(isDriver: Boolean) {
+        val nextRole = if (isDriver) "driver" else "passenger"
+        if (_preferredChatRole.value != nextRole) {
+            _preferredChatRole.value = nextRole
         }
     }
 
-    fun sendRideMessage(ride: RideBooking, isDriver: Boolean, text: String) {
-        viewModelScope.launch {
-            val profileName = (profileState.value as? UiState.Success)?.data?.displayName.orEmpty()
-            val senderName = if (isDriver) {
-                _driverProfile.value?.fullName?.ifBlank { null } ?: profileName.ifBlank { "الكابتن" }
-            } else {
-                profileName.ifBlank { "الراكب" }
+    fun retryAdminRatings() {
+        _adminRatingsErrorState.value = null
+        _adminRatingsRetry.update { it + 1 }
+    }
+
+    fun setChatSheetOpen(open: Boolean) {
+        _isChatSheetOpen.value = open
+        val ride = activeChatRideFlow.value
+        ActiveChatTracker.setOpenChat(if (open) ride?.id else null)
+        if (open) {
+            seenChatMessageIds += activeRideMessagesState.value.map { it.id }
+            _unreadChatCount.value = 0
+            if (ride != null) {
+                val preferredRole = _preferredChatRole.value
+                val readerRole = preferredRole ?: if (ride.userId == currentUserId) "passenger" else "driver"
+                val unreadPeer = activeRideMessagesState.value.filter { msg ->
+                    val isPeer = msg.senderId != currentUserId || (preferredRole != null && msg.senderRole != preferredRole)
+                    isPeer && (msg.status != "read" || msg.readAt == null)
+                }
+                viewModelScope.launch {
+                    repository.markMessagesRead(ride.userId, ride.id, unreadPeer, readerRole)
+                }
             }
+        } else if (ride != null) {
+            clearLocalTyping(ride)
+        }
+    }
+
+    fun loadOlderChatMessages() {
+        if (!_hasMoreChatMessages.value || _isLoadingOlderChat.value) return
+        _isLoadingOlderChat.value = true
+        _chatPageLimit.update { (it + 50).coerceAtMost(400) }
+    }
+
+    fun onChatDraftChanged(ride: RideBooking, isDriver: Boolean, draftText: String) {
+        typingDebounceJob?.cancel()
+        typingIdleClearJob?.cancel()
+        if (ride.statusEnum !in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)) {
+            clearLocalTyping(ride)
+            return
+        }
+        val role = if (isDriver) "driver" else "passenger"
+        if (draftText.isBlank()) {
+            clearLocalTyping(ride)
+            return
+        }
+        typingDebounceJob = viewModelScope.launch {
+            delay(350L)
+            val now = System.currentTimeMillis()
+            if (!isLocalTypingActive || (now - lastTypingSentAtMs) > 2_000L) {
+                isLocalTypingActive = true
+                lastTypingSentAtMs = now
+                repository.setTypingStatus(ride.userId, ride.id, role, isTyping = true)
+            }
+        }
+        typingIdleClearJob = viewModelScope.launch {
+            delay(2_600L)
+            clearLocalTyping(ride)
+        }
+    }
+
+    private fun clearLocalTyping(ride: RideBooking) {
+        typingDebounceJob?.cancel()
+        typingIdleClearJob?.cancel()
+        if (!isLocalTypingActive) return
+        isLocalTypingActive = false
+        lastTypingSentAtMs = 0L
+        viewModelScope.launch {
+            repository.setTypingStatus(ride.userId, ride.id, "passenger", isTyping = false)
+        }
+    }
+
+    fun retryChatStream() {
+        _chatError.value = null
+        _chatStreamRetry.update { it + 1 }
+    }
+
+    fun clearChatError() {
+        _chatError.value = null
+    }
+
+    fun dismissFailedChatMessage(messageId: String) {
+        _pendingChatMessages.update { list -> list.filterNot { it.id == messageId } }
+    }
+
+    fun retryFailedChatMessage(ride: RideBooking, failedMessage: RideChatMessage) {
+        sendRideMessage(
+            ride = ride,
+            isDriver = failedMessage.senderRole == "driver",
+            text = failedMessage.text,
+            retryClientId = failedMessage.clientMsgId.ifBlank { failedMessage.id }
+        )
+    }
+
+    fun sendRideMessage(
+        ride: RideBooking,
+        isDriver: Boolean,
+        text: String,
+        retryClientId: String? = null,
+        messageType: String = "text"
+    ) {
+        val cleanText = text.trim().take(400)
+        if (cleanText.isEmpty()) return
+        clearLocalTyping(ride)
+        val clientId = retryClientId?.takeIf { it.isNotBlank() }
+            ?: "msg_${currentUserId.take(8)}_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
+                .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+        val profileName = (profileState.value as? UiState.Success)?.data?.displayName.orEmpty()
+        val senderName = if (isDriver) {
+            _driverProfile.value?.fullName?.ifBlank { null } ?: profileName.ifBlank { "الكابتن" }
+        } else {
+            profileName.ifBlank { "الراكب" }
+        }
+        val pendingMsg = RideChatMessage(
+            id = clientId,
+            rideId = ride.id,
+            senderId = currentUserId,
+            receiverId = if (isDriver) ride.userId else ride.driverId.orEmpty(),
+            senderRole = if (isDriver) "driver" else "passenger",
+            senderName = senderName,
+            text = cleanText,
+            messageType = messageType,
+            status = "sending",
+            clientMsgId = clientId,
+            createdAt = com.google.firebase.Timestamp.now(),
+            isFailedLocal = false
+        )
+        _chatError.value = null
+        _isSendingChatMessage.value = true
+        _pendingChatMessages.update { list ->
+            list.filterNot { it.id == clientId || it.clientMsgId == clientId } + pendingMsg
+        }
+
+        viewModelScope.launch {
             val res = repository.sendRideMessage(
                 ride = ride,
                 senderRole = if (isDriver) "driver" else "passenger",
                 senderName = senderName,
-                text = text
+                text = cleanText,
+                clientMsgId = clientId,
+                messageType = messageType
             )
-            if (res.isFailure) {
-                showToast(res.exceptionOrNull()?.localizedMessage ?: "تعذر إرسال الرسالة", isError = true)
+            _isSendingChatMessage.value = false
+            res.onSuccess {
+                // Remove optimistic copy shortly after server confirms so Firestore snapshot takes over cleanly
+                delay(450L)
+                _pendingChatMessages.update { list -> list.filterNot { it.id == clientId } }
+            }.onFailure { error ->
+                _pendingChatMessages.update { list ->
+                    list.map { msg ->
+                        if (msg.id == clientId) msg.copy(status = "failed", isFailedLocal = true) else msg
+                    }
+                }
+                val message = error.localizedMessage ?: "تعذر إرسال الرسالة. حاول مرة أخرى."
+                _chatError.value = message
+                showToast(message, isError = true)
             }
         }
     }
@@ -1614,6 +1889,140 @@ class ShuttleViewModel(
             if (result.isFailure) {
                 Log.e(TAG, "Could not seed official tariffs", result.exceptionOrNull())
                 showToast("تعذر تحميل قائمة الأسعار، يرجى المحاولة مجدداً", isError = true)
+            }
+        }
+    }
+
+    private fun startApprovedDriverListeners() {
+        if (driverRideListenerStarted) return
+        driverRideListenerStarted = true
+        viewModelScope.launch {
+            repository.observeDriverRides(currentUserId)
+                .catch { error -> Log.w(TAG, "Driver rides stream error", error); emit(emptyList()) }
+                .collect { _driverRides.value = it }
+        }
+        viewModelScope.launch {
+            combine(_driverProfile, _driverRides) { prof, rides ->
+                val hasActive = rides.any {
+                    it.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
+                }
+                (prof?.status == "busy") && !hasActive
+            }.collect { shouldHeal ->
+                if (shouldHeal) {
+                    delay(1_500L)
+                    val stillIdle = _driverProfile.value?.status == "busy" && _driverRides.value.none {
+                        it.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)
+                    }
+                    if (stillIdle) {
+                        repository.releaseDriverBusyIfIdle(currentUserId)
+                    }
+                }
+            }
+        }
+        if (!driverVehicleListenerStarted) {
+            driverVehicleListenerStarted = true
+            viewModelScope.launch {
+                repository.observeDriverVehicles(currentUserId)
+                    .catch { error -> Log.w(TAG, "Driver vehicles stream error", error); emit(emptyList()) }
+                    .collect { _driverVehicles.value = it }
+            }
+        }
+        viewModelScope.launch {
+            var requestListener: Job? = null
+            _searchingRidesRetry.collect {
+                requestListener?.cancelAndJoin()
+                requestListener = launch {
+                    var hasInitialRequestSnapshot = false
+                    val seenRequestIds = mutableSetOf<String>()
+                    repository.observeSearchingRides()
+                        .retryWhen { cause, attempt ->
+                            val firestoreError = unwrapFirestoreException(cause)
+                            when {
+                                firestoreError?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED && attempt == 0L -> {
+                                    repository.refreshAuthToken()
+                                    delay(400L)
+                                    true
+                                }
+                                firestoreError?.code == FirebaseFirestoreException.Code.UNAVAILABLE -> {
+                                    _searchingRidesError.value = "الاتصال بخدمة الرحلات غير متاح الآن؛ جاري إعادة المحاولة."
+                                    delay((1_000L * (1L shl attempt.coerceAtMost(5L).toInt())).coerceAtMost(30_000L))
+                                    true
+                                }
+                                else -> false
+                            }
+                        }
+                        .onEach { _searchingRidesError.value = null }
+                        .catch { error ->
+                            val firestoreError = unwrapFirestoreException(error)
+                            Log.e(TAG, "Searching rides stream error", firestoreError ?: error)
+                            _searchingRidesError.value = when (firestoreError?.code) {
+                                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                                    "تعذر قراءة الطلبات (PERMISSION_DENIED). تأكد من نشر قواعد Firestore وأن صلاحية السائق مفعّلة ثم سجّل الخروج والدخول."
+                                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                                    "الاتصال بخدمة الرحلات غير متاح (UNAVAILABLE). تحقق من الإنترنت ثم أعد المحاولة."
+                                FirebaseFirestoreException.Code.FAILED_PRECONDITION ->
+                                    "فهرس طلبات الرحلات ما زال قيد التجهيز. اترك الشاشة مفتوحة ثم أعد المحاولة بعد قليل."
+                                else -> "تعذر تحميل الطلبات (${firestoreError?.code?.name ?: error.javaClass.simpleName}). اضغط إعادة المحاولة."
+                            }
+                            emit(emptyList())
+                        }
+                        .collect { rides ->
+                            _allSearchingRides.value = rides
+                            val eligible = eligibleDriverRequests(rides, System.currentTimeMillis())
+                            if (hasInitialRequestSnapshot && eligible.any { seenRequestIds.add(it.id) }) {
+                                _soundCueEvents.tryEmit(AppSoundCue.NEW_RIDE_REQUEST)
+                            }
+                            seenRequestIds += eligible.map { it.id }
+                            hasInitialRequestSnapshot = true
+                            _searchingRides.value = eligible
+                        }
+                }
+            }
+        }
+    }
+
+    fun verifyDeviceBinding() {
+        viewModelScope.launch {
+            _deviceLockState.value = DeviceLockState.Checking
+            val res = repository.ensureAndVerifyDeviceBinding()
+            _deviceLockState.value = res.getOrElse { err ->
+                Log.w(TAG, "Device binding verification error", err)
+                DeviceLockState.Error(err.localizedMessage ?: "تعذر التحقق من أمان الجهاز")
+            }
+        }
+    }
+
+    fun adminUnlockUserDevice(profile: ResidentProfile) {
+        viewModelScope.launch {
+            _bookingState.update { it.copy(isMutating = true) }
+            val res = repository.adminUnlockUserDevice(profile)
+            _bookingState.update { it.copy(isMutating = false) }
+            if (res.isSuccess) {
+                val targetName = profile.displayName.ifBlank { profile.email ?: profile.phoneNumber ?: "المستخدم" }
+                showToast("تم فك ارتباط الجهاز لحساب $targetName بنجاح")
+            } else {
+                showToast(res.exceptionOrNull()?.localizedMessage ?: "تعذر فك ارتباط الجهاز", isError = true)
+            }
+        }
+    }
+
+    fun deleteAllSafetyAudioRecordings() {
+        viewModelScope.launch {
+            _bookingState.update { it.copy(isMutating = true) }
+            val res = repository.deleteAllSafetyAudioRecordings()
+            _bookingState.update { it.copy(isMutating = false) }
+            res.onSuccess { summary ->
+                val msg = buildString {
+                    append("تم تصفير التسجيلات من قاعدة البيانات (${summary.firestoreDeletedCount})")
+                    if (summary.cloudinaryDeletedCount > 0) {
+                        append(" وحذف ${summary.cloudinaryDeletedCount} ملف من Cloudinary")
+                    } else if (!summary.cloudinaryMessage.isNullOrBlank()) {
+                        append(" • ${summary.cloudinaryMessage}")
+                    }
+                }
+                showToast(msg)
+            }.onFailure { err ->
+                showToast(err.localizedMessage ?: "تعذر حذف التسجيلات", isError = true)
             }
         }
     }

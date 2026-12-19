@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Home
@@ -35,13 +37,17 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -223,10 +229,47 @@ fun AdminSafetyAudioDriversTab(
     searchQuery: String,
     statusFilter: String,
     dateFilter: String,
+    isMutating: Boolean = false,
+    onDeleteAllRecordings: () -> Unit = {},
     headerContent: @Composable () -> Unit,
     onSelectDriver: (DriverAudioGroup) -> Unit
 ) {
     val colors = ShuttleTheme.colors
+    var showPurgeDialog by remember { mutableStateOf(false) }
+
+    if (showPurgeDialog) {
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { if (!isMutating) showPurgeDialog = false },
+            title = { Text("تأكيد حذف وتصفير كل التسجيلات", color = colors.headingInk) },
+            text = {
+                Text(
+                    text = "سيتم حذف جميع التسجيلات (${recordings.size} تسجيل) من قاعدة البيانات وكذلك مسح ملفاتها على Cloudinary لإخلاء المساحة بشكل نهائي. هل تريد المتابعة؟",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = {
+                        showPurgeDialog = false
+                        onDeleteAllRecordings()
+                    }
+                ) {
+                    Text("نعم، احذف وصفّر الكل", color = colors.errorAccent, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = { showPurgeDialog = false }
+                ) {
+                    Text("إلغاء", color = colors.textSecondary)
+                }
+            }
+        )
+    }
 
     val todayKey = remember { audioDayKey(System.currentTimeMillis()) }
     val sevenDaysAgoMillis = remember {
@@ -291,12 +334,12 @@ fun AdminSafetyAudioDriversTab(
             }
         }
 
-        // Compact overview card
+        // Elevated Summary Banner
         ShuttleCard(
             containerColor = colors.blueTintSoft,
             borderColor = colors.blueBorder,
-            cornerRadius = 18.dp,
-            padding = 14.dp,
+            cornerRadius = 22.dp,
+            padding = 16.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -304,34 +347,35 @@ fun AdminSafetyAudioDriversTab(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.cardSurface)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.cardSurface,
+                    border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.7f)),
+                    modifier = Modifier.size(48.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Shield,
-                        contentDescription = null,
-                        tint = colors.accentBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = null,
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "تسجيلات الأمان حسب السائق",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        text = "أرشيف تسجيلات الأمان",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = colors.headingInk
                     )
                     Text(
-                        text = "اضغط على أي كارت سائق لفتح كل تسجيلات رحلاته وتفاصيل الركاب.",
+                        text = "مرتبة حسب السائق — اضغط على أي كارت للاستماع لتفاصيل كل رحلة",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.textSecondary
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -347,10 +391,47 @@ fun AdminSafetyAudioDriversTab(
                     modifier = Modifier.weight(1f)
                 )
                 AudioMiniStatPill(
-                    label = "جاهز",
+                    label = "جاهز للتشغيل",
                     value = "${filteredRecordings.count { it.hasPlayableRemoteFile }}",
                     modifier = Modifier.weight(1f)
                 )
+            }
+            if (recordings.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = { showPurgeDialog = true },
+                    enabled = !isMutating,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.45f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = colors.errorSoft,
+                        contentColor = colors.errorAccent
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("admin_purge_all_recordings_button")
+                ) {
+                    if (isMutating) {
+                        CircularProgressIndicator(
+                            color = colors.errorAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteForever,
+                            contentDescription = "حذف كل التسجيلات",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    Text(
+                        text = "حذف وتصفير كل التسجيلات (${recordings.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
             }
         }
 
@@ -358,16 +439,28 @@ fun AdminSafetyAudioDriversTab(
             ShuttleCard(
                 containerColor = colors.cardSurface,
                 borderColor = colors.borderLight,
-                cornerRadius = 18.dp,
-                padding = 22.dp,
+                cornerRadius = 20.dp,
+                padding = 24.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = if (error == null) "لا توجد تسجيلات أمان مطابقة للبحث أو التصفية الحالية."
-                    else "تحقق من صلاحية حساب الإدارة ثم أعد فتح الصفحة.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.textSecondary
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.GraphicEq,
+                        contentDescription = null,
+                        tint = colors.textSecondary.copy(alpha = 0.6f),
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Text(
+                        text = if (error == null) "لا توجد تسجيلات أمان مطابقة للبحث أو التصفية الحالية."
+                        else "تحقق من صلاحية حساب الإدارة ثم أعد فتح الصفحة.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary
+                    )
+                }
             }
         } else {
             visibleGroups.forEach { group ->
@@ -382,44 +475,49 @@ fun AdminSafetyAudioDriversTab(
                     onClick = { onSelectDriver(group) },
                     containerColor = colors.cardSurface,
                     borderColor = if (group.playableCount > 0) colors.blueBorder else colors.borderLight,
-                    cornerRadius = 20.dp,
+                    cornerRadius = 22.dp,
                     padding = 16.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("audio_driver_card_${group.key}")
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Box(contentAlignment = Alignment.BottomEnd) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(if (group.isUnlinked) colors.subtleSurface else colors.blueTint)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (group.isUnlinked) colors.subtleSurface else colors.blueTintSoft,
+                                    border = BorderStroke(
+                                        1.5.dp,
+                                        if (group.isOnline) colors.successAccent.copy(alpha = 0.6f)
+                                        else colors.blueBorder.copy(alpha = 0.8f)
+                                    ),
+                                    modifier = Modifier.size(50.dp)
                                 ) {
-                                    if (group.isUnlinked) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.GraphicEq,
-                                            contentDescription = null,
-                                            tint = colors.textSecondary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    } else {
-                                        Text(
-                                            text = initials,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                            color = colors.headingInk
-                                        )
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (group.isUnlinked) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.GraphicEq,
+                                                contentDescription = null,
+                                                tint = colors.textSecondary,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = initials,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                                color = colors.headingInk
+                                            )
+                                        }
                                     }
                                 }
                                 if (group.isOnline && !group.isUnlinked) {
                                     Box(
                                         modifier = Modifier
-                                            .size(12.dp)
+                                            .size(13.dp)
                                             .clip(CircleShape)
                                             .background(colors.cardSurface)
                                             .padding(2.dp)
@@ -431,16 +529,17 @@ fun AdminSafetyAudioDriversTab(
 
                             Spacer(modifier = Modifier.width(12.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(
                                     text = group.driverName,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                                     color = colors.headingInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 val subtitle = buildList {
-                                    if (group.carNumber.isNotBlank()) add("عربية ${group.carNumber}")
+                                    if (group.carNumber.isNotBlank()) add("شاتل ${group.carNumber}")
+                                    if (group.plateNumber.isNotBlank()) add("لوحة ${group.plateNumber}")
                                     if (group.driverPhone.isNotBlank()) add(group.driverPhone)
                                 }.joinToString(" • ")
                                 if (subtitle.isNotBlank()) {
@@ -454,43 +553,59 @@ fun AdminSafetyAudioDriversTab(
                                 }
                             }
 
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                                contentDescription = "عرض تسجيلات السائق",
-                                tint = colors.accentBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            Surface(
+                                shape = CircleShape,
+                                color = colors.blueTintSoft,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
+                                        contentDescription = "عرض تسجيلات السائق",
+                                        tint = colors.accentBlue,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                         }
 
                         if (latest != null && (latest.pickupName.isNotBlank() || latest.destinationName.isNotBlank())) {
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 color = colors.subtleSurface,
                                 border = BorderStroke(1.dp, colors.borderLight),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Route,
-                                        contentDescription = null,
-                                        tint = colors.accentBlue,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(colors.blueTintSoft)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Route,
+                                            contentDescription = null,
+                                            tint = colors.accentBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(
-                                            text = "آخر رحلة: ${latest.pickupName.ifBlank { "—" }} ← ${latest.destinationName.ifBlank { "—" }}",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                            color = colors.textPrimary,
+                                            text = "${latest.pickupName.ifBlank { "—" }} ← ${latest.destinationName.ifBlank { "—" }}",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.headingInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         val detailLine = buildList {
-                                            if (latest.buildingDetails.isNotBlank()) add("مبنى: ${latest.buildingDetails}")
                                             if (latest.passengerName.isNotBlank()) add("الراكب: ${latest.passengerName}")
+                                            if (latest.buildingDetails.isNotBlank()) add("مبنى: ${latest.buildingDetails}")
                                         }.joinToString(" • ")
                                         if (detailLine.isNotBlank()) {
                                             Text(
@@ -507,7 +622,7 @@ fun AdminSafetyAudioDriversTab(
                         }
 
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -528,6 +643,14 @@ fun AdminSafetyAudioDriversTab(
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = if (group.playableCount > 0) colors.successAccent else colors.textSecondary,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                            Surface(shape = RoundedCornerShape(10.dp), color = colors.subtleSurface) {
+                                Text(
+                                    text = audioDurationLabel(group.totalDurationSeconds),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.weight(1f))
@@ -726,7 +849,7 @@ fun DriverSafetyRecordingsDetailWindow(
                     }
                 }
 
-                // Filter chips inside driver detail window
+                // Filter chips inside driver detail window (48.dp touch target compliant)
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier
@@ -741,16 +864,21 @@ fun DriverSafetyRecordingsDetailWindow(
                         val selected = filterMode == key
                         Surface(
                             onClick = { filterMode = key },
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = if (selected) colors.accentBlue else colors.cardSurface,
-                            border = BorderStroke(1.dp, if (selected) colors.accentBlue else colors.borderLight)
+                            border = BorderStroke(1.dp, if (selected) colors.accentBlue else colors.borderLight),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (selected) PureWhite else colors.textSecondary,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (selected) PureWhite else colors.textSecondary
+                                )
+                            }
                         }
                     }
                 }
@@ -771,8 +899,8 @@ fun DriverSafetyRecordingsDetailWindow(
                     ShuttleCard(
                         containerColor = colors.cardSurface,
                         borderColor = colors.borderLight,
-                        cornerRadius = 16.dp,
-                        padding = 20.dp,
+                        cornerRadius = 18.dp,
+                        padding = 22.dp,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -787,64 +915,83 @@ fun DriverSafetyRecordingsDetailWindow(
                         val isPlaying = playingId == rec.id
                         val playableUrl = item.playableUrl
                         val (statusLabel, statusColor, statusBg) = when {
-                            playableUrl != null -> Triple("تم الرفع وجاهز", colors.successAccent, colors.successSoft)
+                            playableUrl != null -> Triple("جاهز للاستماع", colors.successAccent, colors.successSoft)
                             rec.status == "uploading" -> Triple("جارٍ الرفع...", colors.accentBlue, colors.blueTint)
                             rec.status == "upload_failed" -> Triple("فشل الرفع", colors.errorAccent, colors.errorSoft)
-                            else -> Triple("غير متوفر على الخادم", WarningAmber, colors.subtleSurface)
+                            else -> Triple("غير متوفر", WarningAmber, colors.subtleSurface)
                         }
 
                         ShuttleCard(
                             containerColor = colors.cardSurface,
                             borderColor = if (isPlaying) colors.accentBlue else colors.blueBorder.copy(alpha = 0.65f),
-                            cornerRadius = 20.dp,
+                            cornerRadius = 22.dp,
                             padding = 16.dp,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                // Header: Trip badge + time + status
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                // Header: Index + ride status + upload status
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Surface(shape = RoundedCornerShape(8.dp), color = colors.blueTint) {
+                                    Surface(shape = RoundedCornerShape(10.dp), color = colors.blueTintSoft) {
                                         Text(
                                             text = "تسجيل #${visibleRecords.size - index} • ${item.rideStatusLabel}",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = colors.headingInk,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                         )
                                     }
-                                    Surface(shape = RoundedCornerShape(8.dp), color = statusBg) {
+                                    Surface(shape = RoundedCornerShape(10.dp), color = statusBg) {
                                         Text(
                                             text = statusLabel,
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = statusColor,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                         )
                                     }
                                 }
 
-                                // Route box
+                                // Visual Route Strip (Pickup -> Destination + Building)
                                 Surface(
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(16.dp),
                                     color = colors.subtleSurface,
                                     border = BorderStroke(1.dp, colors.borderLight),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp)
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Outlined.Route, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
-                                            Text(
-                                                text = "المسار: ${item.pickupName.ifBlank { "غير محدد" }} ← ${item.destinationName.ifBlank { "غير محدد" }}",
-                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = colors.headingInk
-                                            )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Box(Modifier.size(8.dp).clip(CircleShape).background(colors.accentBlue))
+                                                Box(Modifier.width(2.dp).height(14.dp).background(colors.blueBorder))
+                                                Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(colors.headingInk))
+                                            }
+                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                Text(
+                                                    text = item.pickupName.ifBlank { "نقطة غير محددة" },
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.headingInk,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = item.destinationName.ifBlank { "وجهة غير محددة" },
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         }
                                         if (item.buildingDetails.isNotBlank()) {
+                                            HorizontalDivider(color = colors.borderLight.copy(alpha = 0.6f))
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                                 Icon(Icons.Outlined.Home, contentDescription = null, tint = colors.warningAccent, modifier = Modifier.size(16.dp))
                                                 Text(
@@ -857,34 +1004,27 @@ fun DriverSafetyRecordingsDetailWindow(
                                     }
                                 }
 
-                                // Passenger & Driver details
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Icon(Icons.Outlined.Person, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
-                                    Text(
-                                        text = buildString {
-                                            append("الراكب: ${item.passengerName}")
-                                            if (item.passengerPhone.isNotBlank()) append(" • ${item.passengerPhone}")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = colors.textPrimary
-                                    )
-                                }
-
+                                // Passenger + Car + Timestamp pills
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Icon(Icons.Outlined.DirectionsCar, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(15.dp))
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(Icons.Outlined.Person, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
                                         Text(
-                                            text = "عربية ${item.carNumber.ifBlank { "—" }}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.textSecondary
+                                            text = buildString {
+                                                append(item.passengerName)
+                                                if (item.passengerPhone.isNotBlank()) append(" • ${item.passengerPhone}")
+                                            },
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     item.createdMs?.let { ts ->
@@ -900,129 +1040,146 @@ fun DriverSafetyRecordingsDetailWindow(
                                 }
 
                                 if (!rec.uploadError.isNullOrBlank() && playableUrl == null) {
-                                    Text(
-                                        text = "السبب: ${rec.uploadError}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.errorAccent
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.errorSoft,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "السبب: ${rec.uploadError}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.errorAccent,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
                                 }
 
-                                HorizontalDivider(color = colors.divider)
-
-                                // Audio player control bar
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                // Modern Audio Player Bar
+                                Surface(
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = if (isPlaying) colors.blueTintSoft else colors.subtleSurface,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isPlaying) colors.accentBlue.copy(alpha = 0.5f) else colors.borderLight
+                                    ),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Surface(
-                                        onClick = {
-                                            playbackError = null
-                                            if (isPlaying) {
-                                                releasePlayer()
-                                            } else if (playableUrl != null) {
-                                                val resolvedAudioUrl = playableUrl
-                                                    .replace("/image/upload/", "/video/upload/")
-                                                    .trim()
-                                                releasePlayer()
-                                                runCatching {
-                                                    val nextPlayer = MediaPlayer().apply {
-                                                        setAudioAttributes(
-                                                            AudioAttributes.Builder()
-                                                                .setUsage(AudioAttributes.USAGE_MEDIA)
-                                                                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                                                                .build()
-                                                        )
-                                                        setDataSource(resolvedAudioUrl)
-                                                        setOnPreparedListener { mp ->
-                                                            runCatching {
-                                                                totalDurationMs = mp.duration.coerceAtLeast(1)
-                                                                currentPosMs = 0
-                                                                mp.start()
-                                                                isPreparedPlaying = true
-                                                            }.onFailure { err ->
-                                                                playbackError = "تعذر بدء تشغيل التسجيل: ${err.message ?: "خطأ غير متوقع"}"
-                                                                releasePlayer()
-                                                            }
-                                                        }
-                                                        setOnCompletionListener { releasePlayer() }
-                                                        setOnErrorListener { _, what, extra ->
-                                                            playbackError = "تعذر تشغيل التسجيل الصوتي ($what/$extra)؛ تأكد من اتصال الإنترنت."
-                                                            releasePlayer()
-                                                            true
-                                                        }
-                                                        prepareAsync()
-                                                    }
-                                                    mediaPlayer = nextPlayer
-                                                    playingId = rec.id
-                                                    isPreparedPlaying = false
-                                                }.onFailure { err ->
-                                                    releasePlayer()
-                                                    playbackError = "تعذر فتح ملف الصوت للتشغيل: ${err.message ?: "خطأ غير متوقع"}"
-                                                }
-                                            } else {
-                                                playbackError = "هذا التسجيل غير مرفوع بعد على Cloudinary."
-                                            }
-                                        },
-                                        shape = CircleShape,
-                                        color = when {
-                                            isPlaying -> colors.errorSoft
-                                            playableUrl != null -> colors.accentBlue
-                                            else -> colors.subtleSurface
-                                        },
-                                        modifier = Modifier.testTag("play_audio_${rec.id}")
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
                                     ) {
-                                        Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
-                                            if (isPlaying && !isPreparedPlaying) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(20.dp),
-                                                    color = colors.errorAccent,
-                                                    strokeWidth = 2.dp
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
-                                                    contentDescription = if (isPlaying) "إيقاف" else "تشغيل",
-                                                    tint = when {
-                                                        isPlaying -> colors.errorAccent
-                                                        playableUrl != null -> PureWhite
-                                                        else -> colors.textSecondary.copy(alpha = 0.55f)
+                                        Surface(
+                                            onClick = {
+                                                playbackError = null
+                                                if (isPlaying) {
+                                                    releasePlayer()
+                                                } else if (playableUrl != null) {
+                                                    val resolvedAudioUrl = playableUrl
+                                                        .replace("/image/upload/", "/video/upload/")
+                                                        .trim()
+                                                    releasePlayer()
+                                                    runCatching {
+                                                        val nextPlayer = MediaPlayer().apply {
+                                                            setAudioAttributes(
+                                                                AudioAttributes.Builder()
+                                                                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                                                                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                                                                    .build()
+                                                            )
+                                                            setDataSource(resolvedAudioUrl)
+                                                            setOnPreparedListener { mp ->
+                                                                runCatching {
+                                                                    totalDurationMs = mp.duration.coerceAtLeast(1)
+                                                                    currentPosMs = 0
+                                                                    mp.start()
+                                                                    isPreparedPlaying = true
+                                                                }.onFailure { err ->
+                                                                    playbackError = "تعذر بدء تشغيل التسجيل: ${err.message ?: "خطأ غير متوقع"}"
+                                                                    releasePlayer()
+                                                                }
+                                                            }
+                                                            setOnCompletionListener { releasePlayer() }
+                                                            setOnErrorListener { _, what, extra ->
+                                                                playbackError = "تعذر تشغيل التسجيل الصوتي ($what/$extra)؛ تأكد من اتصال الإنترنت."
+                                                                releasePlayer()
+                                                                true
+                                                            }
+                                                            prepareAsync()
+                                                        }
+                                                        mediaPlayer = nextPlayer
+                                                        playingId = rec.id
+                                                        isPreparedPlaying = false
+                                                    }.onFailure { err ->
+                                                        releasePlayer()
+                                                        playbackError = "تعذر فتح ملف الصوت للتشغيل: ${err.message ?: "خطأ غير متوقع"}"
                                                     }
-                                                )
+                                                } else {
+                                                    playbackError = "هذا التسجيل غير مرفوع بعد على Cloudinary."
+                                                }
+                                            },
+                                            shape = CircleShape,
+                                            color = when {
+                                                isPlaying -> colors.errorSoft
+                                                playableUrl != null -> colors.accentBlue
+                                                else -> colors.cardSurface
+                                            },
+                                            modifier = Modifier.testTag("play_audio_${rec.id}")
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(48.dp)) {
+                                                if (isPlaying && !isPreparedPlaying) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(20.dp),
+                                                        color = colors.errorAccent,
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (isPlaying) Icons.Outlined.Stop else Icons.Outlined.PlayArrow,
+                                                        contentDescription = if (isPlaying) "إيقاف" else "تشغيل",
+                                                        tint = when {
+                                                            isPlaying -> colors.errorAccent
+                                                            playableUrl != null -> PureWhite
+                                                            else -> colors.textSecondary.copy(alpha = 0.55f)
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
 
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        val progress = if (isPlaying && totalDurationMs > 0) {
-                                            (currentPosMs.toFloat() / totalDurationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                        } else {
-                                            0f
-                                        }
-                                        LinearProgressIndicator(
-                                            progress = { progress },
-                                            color = if (isPlaying) colors.accentBlue else colors.blueBorder,
-                                            trackColor = colors.subtleSurface,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(RoundedCornerShape(4.dp))
-                                        )
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Row(
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = if (isPlaying) audioDurationLabel((currentPosMs / 1000).toLong()) else if (playableUrl != null) "اضغط للاستماع" else "غير متاح للتشغيل",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isPlaying) colors.accentBlue else colors.textSecondary
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            val progress = if (isPlaying && totalDurationMs > 0) {
+                                                (currentPosMs.toFloat() / totalDurationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+                                            } else {
+                                                0f
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { progress },
+                                                color = if (isPlaying) colors.accentBlue else colors.blueBorder,
+                                                trackColor = colors.cardSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(7.dp)
+                                                    .clip(RoundedCornerShape(4.dp))
                                             )
-                                            Text(
-                                                text = "المدة: ${audioDurationLabel(if (isPlaying && totalDurationMs > 0) (totalDurationMs / 1000).toLong() else rec.durationSeconds)}",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = colors.headingInk
-                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = if (isPlaying) audioDurationLabel((currentPosMs / 1000).toLong()) else if (playableUrl != null) "اضغط للاستماع" else "غير متاح للتشغيل",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                                    color = if (isPlaying) colors.accentBlue else colors.textSecondary
+                                                )
+                                                Text(
+                                                    text = audioDurationLabel(if (isPlaying && totalDurationMs > 0) (totalDurationMs / 1000).toLong() else rec.durationSeconds),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = colors.headingInk
+                                                )
+                                            }
                                         }
                                     }
                                 }

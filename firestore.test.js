@@ -823,3 +823,444 @@ test("Post-ride immutable ratings: 5-star succeeds, 1-2 star requires reason, im
   await assertFails(riderDb.collection("ride_ratings").doc("ride_rate_ok").update({ stars: 1 }));
 });
 
+test("Driver vehicles: driver submits for review, admin lists collectionGroup & approves, offline driver switches activeVehicleId", async () => {
+  const DRIVER_UID = "veh_driver_1";
+  const ADMIN_EMAIL = "yooooosef.tv@gmail.com";
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_uid_1", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.doc(`users/${DRIVER_UID}/driverApplications/current`).set({
+      userId: DRIVER_UID,
+      status: "approved",
+    });
+    await db.doc(`drivers/${DRIVER_UID}`).set({
+      id: DRIVER_UID,
+      userId: DRIVER_UID,
+      fullName: "كابتن مينا",
+      phoneNumber: "01055554444",
+      company: "elfayomy",
+      carNumber: "101",
+      plateNumber: "ف ي م 101",
+      vehicleModel: "سوزوكي",
+      vehicleColor: "أزرق",
+      status: "offline",
+      lat: 29.97,
+      lng: 31.0,
+      heading: 0.0,
+      shiftId: "shift_06",
+      verificationStatus: "approved",
+      updatedAt: Date.now(),
+    });
+  });
+
+  const veh1Ref = driverDb.collection("drivers").doc(DRIVER_UID).collection("vehicles").doc("veh_1");
+  await assertSucceeds(
+    veh1Ref.set({
+      driverId: DRIVER_UID,
+      driverName: "كابتن مينا",
+      driverPhone: "01055554444",
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "أزرق",
+      carNumber: "DL-102",
+      plateNumber: "ف ي م 2048",
+      frontPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/driver_vehicles/front.jpg",
+      rearPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/driver_vehicles/rear.jpg",
+      leftPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/driver_vehicles/left.jpg",
+      rightPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/driver_vehicles/right.jpg",
+      interiorPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/driver_vehicles/interior.jpg",
+      status: "pending_review",
+      isLegacy: false,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Driver cannot self-approve vehicle
+  await assertFails(
+    driverDb.collection("drivers").doc(DRIVER_UID).collection("vehicles").doc("veh_hack").set({
+      driverId: DRIVER_UID,
+      vehicleModel: "سوزوكي",
+      vehicleColor: "أزرق",
+      carNumber: "DL-999",
+      plateNumber: "ف ي م 9999",
+      frontPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/f.jpg",
+      rearPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/r.jpg",
+      leftPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/l.jpg",
+      rightPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/ri.jpg",
+      interiorPhotoUrl: "https://res.cloudinary.com/pqmibwen/image/upload/v1/i.jpg",
+      status: "approved",
+      isLegacy: false,
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Admin can query collectionGroup("vehicles") and approve
+  await assertSucceeds(
+    adminDb.collectionGroup("vehicles").where("status", "in", ["pending_review", "removal_requested"]).get()
+  );
+  await assertSucceeds(
+    adminDb.collection("drivers").doc(DRIVER_UID).collection("vehicles").doc("veh_1").update({
+      status: "approved",
+      rejectionReason: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Offline approved driver can switch activeVehicleId to approved veh_1
+  await assertSucceeds(
+    driverDb.collection("drivers").doc(DRIVER_UID).update({
+      activeVehicleId: "veh_1",
+      carNumber: "DL-102",
+      plateNumber: "ف ي م 2048",
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "أزرق",
+      updatedAt: Date.now(),
+    })
+  );
+
+  // Online driver cannot switch activeVehicleId to another approved vehicle
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`drivers/${DRIVER_UID}/vehicles/veh_2`).set({
+      driverId: DRIVER_UID,
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "رمادي",
+      carNumber: "DL-103",
+      plateNumber: "ف ي م 3099",
+      status: "approved",
+      isLegacy: false,
+    });
+  });
+  await assertSucceeds(driverDb.collection("drivers").doc(DRIVER_UID).update({ status: "available", updatedAt: Date.now() }));
+  await assertFails(
+    driverDb.collection("drivers").doc(DRIVER_UID).update({
+      activeVehicleId: "veh_2",
+      carNumber: "DL-103",
+      plateNumber: "ف ي م 3099",
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "رمادي",
+      updatedAt: Date.now(),
+    })
+  );
+});
+
+test("Admin can delete admin_safety_recordings while regular users and drivers cannot", async () => {
+  const ADMIN_EMAIL = "yooooosef.tv@gmail.com";
+  const adminDb = testEnv.authenticatedContext("admin_purge_1", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const userDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.doc("admin_safety_recordings/rec_1").set({
+      id: "rec_1",
+      userId: ALICE_UID,
+      rideId: "",
+      storageUrl: "https://res.cloudinary.com/pqmibwen/video/upload/v1/rec_1.m4a",
+      status: "uploaded",
+      durationSec: 120,
+      createdAt: new Date(Date.now() - 1000),
+      updatedAt: new Date(Date.now() - 1000),
+    });
+  });
+
+  await assertFails(userDb.doc("admin_safety_recordings/rec_1").delete());
+  await assertSucceeds(adminDb.doc("admin_safety_recordings/rec_1").delete());
+});
+
+test("Single-device email lock enforces first device until Admin unlocks", async () => {
+  const USER_UID = "lock_user_1";
+  const ADMIN_EMAIL = "yooooosef.tv@gmail.com";
+  const email = "rider.lock@example.com";
+  const emailHash = require("crypto").createHash("sha256").update(email).digest("hex");
+  const userDb = testEnv.authenticatedContext(USER_UID, { email, email_verified: true }).firestore();
+  const otherDb = testEnv.authenticatedContext(BOB_UID, { email, email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext("admin_lock_1", {
+    email: ADMIN_EMAIL,
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    userDb.doc(`users/${USER_UID}`).set({
+      userId: USER_UID,
+      displayName: "أحمد",
+      email,
+      phoneNumber: "",
+      phoneVerified: false,
+      city: "دريم لاند",
+      boundDeviceId: "device-uuid-111111",
+      boundDeviceLabel: "Pixel 8",
+      boundDeviceEmail: email,
+      boundAt: Date.now(),
+      lastLoginMethod: "google",
+      createdAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    userDb.doc(`email_device_locks/${emailHash}`).set({
+      emailHash,
+      email,
+      ownerUid: USER_UID,
+      boundDeviceId: "device-uuid-111111",
+      boundDeviceLabel: "Pixel 8",
+      boundAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  );
+
+  // User cannot overwrite existing boundDeviceId on /users/{uid} or /email_device_locks/{emailHash}
+  await assertFails(
+    userDb.doc(`users/${USER_UID}`).update({
+      boundDeviceId: "device-uuid-222222",
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertFails(
+    otherDb.doc(`email_device_locks/${emailHash}`).update({
+      ownerUid: BOB_UID,
+      boundDeviceId: "device-uuid-222222",
+      boundDeviceLabel: "Galaxy S24",
+      boundAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  );
+
+  // Admin can unlock both /users/{uid} and /email_device_locks/{emailHash}
+  await assertSucceeds(
+    adminDb.doc(`users/${USER_UID}`).update({
+      boundDeviceId: null,
+      boundDeviceLabel: null,
+      boundDeviceEmail: null,
+      boundAt: null,
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    adminDb.doc(`email_device_locks/${emailHash}`).update({
+      boundDeviceId: null,
+      boundDeviceLabel: null,
+      boundAt: null,
+      updatedAt: Date.now(),
+    })
+  );
+
+  // After unlock, another device / UID can bind the email
+  await assertSucceeds(
+    otherDb.doc(`email_device_locks/${emailHash}`).update({
+      ownerUid: BOB_UID,
+      boundDeviceId: "device-uuid-222222",
+      boundDeviceLabel: "Galaxy S24",
+      boundAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+  );
+});
+
+test("Approved driver operational online heartbeat updates status, coordinates, locationUpdatedAt, and public_drivers", async () => {
+  const DRIVER_UID = "op_driver_1";
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.doc(`users/${DRIVER_UID}/driverApplications/current`).set({
+      userId: DRIVER_UID,
+      status: "approved",
+    });
+    await db.doc(`drivers/${DRIVER_UID}`).set({
+      id: DRIVER_UID,
+      userId: DRIVER_UID,
+      fullName: "كابتن طارق",
+      phoneNumber: "01012345678",
+      company: "elfayomy",
+      carNumber: "44",
+      plateNumber: "ط ي ر 44",
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "أزرق",
+      activeVehicleId: "legacy_primary",
+      status: "offline",
+      lat: 29.9718,
+      lng: 31.0468,
+      heading: 0.0,
+      shiftId: "shift_06",
+      verificationStatus: "approved",
+      updatedAt: Date.now(),
+    });
+    await db.doc(`drivers/${DRIVER_UID}/vehicles/legacy_primary`).set({
+      driverId: DRIVER_UID,
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "أزرق",
+      carNumber: "44",
+      plateNumber: "ط ي ر 44",
+      status: "approved",
+      isLegacy: true,
+    });
+  });
+
+  const now = Date.now();
+  await assertSucceeds(
+    driverDb.doc(`drivers/${DRIVER_UID}`).update({
+      status: "available",
+      currentGateId: "gate_2",
+      lat: 29.9718,
+      lng: 31.0468,
+      heading: 0.0,
+      locationUpdatedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    driverDb.doc(`public_drivers/${DRIVER_UID}`).set({
+      id: DRIVER_UID,
+      fullName: "كابتن طارق",
+      company: "elfayomy",
+      carNumber: "44",
+      plateNumber: "ط ي ر 44",
+      vehicleModel: "سوزوكي إسبريسو",
+      vehicleColor: "أزرق",
+      activeVehicleId: "legacy_primary",
+      status: "available",
+      lat: 29.9718,
+      lng: 31.0468,
+      heading: 0.0,
+      currentGateId: "gate_2",
+      onboardPassengerCount: 0,
+      verificationStatus: "approved",
+      rating: 5.0,
+      totalTrips: 0,
+      locationUpdatedAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Chat read receipts, typing indicators, summary access, and FCM token ownership rules", async () => {
+  const RIDER_UID = "chat2_rider_1";
+  const DRIVER_UID = "chat2_driver_1";
+  const OUTSIDER_UID = "chat2_outsider_1";
+  const riderDb = testEnv.authenticatedContext(RIDER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID, { driver: true, driverId: DRIVER_UID }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.doc(`drivers/${DRIVER_UID}`).set({
+      id: DRIVER_UID,
+      userId: DRIVER_UID,
+      status: "busy",
+      verificationStatus: "approved",
+    });
+    await db.doc(`users/${RIDER_UID}/rides/ride_chat_2`).set({
+      userId: RIDER_UID,
+      driverId: DRIVER_UID,
+      status: "in_progress",
+      createdAt: new Date(Date.now() - 5000),
+      updatedAt: new Date(Date.now() - 1000),
+    });
+  });
+
+  // Rider creates enriched message with status + messageType + clientMsgId
+  const msgRef = riderDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/messages/msg_r1`);
+  await assertSucceeds(
+    msgRef.set({
+      id: "msg_r1",
+      rideId: "ride_chat_2",
+      senderId: RIDER_UID,
+      receiverId: DRIVER_UID,
+      senderRole: "passenger",
+      senderName: "أحمد",
+      text: "في الطريق للبوابة",
+      messageType: "text",
+      status: "sent",
+      clientMsgId: "client_r1",
+      createdAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Driver can mark delivered/read without altering message text
+  await assertSucceeds(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/messages/msg_r1`).update({
+      status: "read",
+      deliveredAt: FieldValue.serverTimestamp(),
+      readAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Driver cannot alter message text or senderId
+  await assertFails(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/messages/msg_r1`).update({
+      text: "نص مزور",
+    })
+  );
+
+  // Typing indicator: participant can only write their own UID
+  await assertSucceeds(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/typing/${DRIVER_UID}`).set({
+      userId: DRIVER_UID,
+      userRole: "driver",
+      isTyping: true,
+      lastTypingAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertFails(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/typing/${RIDER_UID}`).set({
+      userId: RIDER_UID,
+      userRole: "passenger",
+      isTyping: true,
+      lastTypingAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertFails(
+    outsiderDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/typing/${DRIVER_UID}`).get()
+  );
+
+  // FCM tokens are strictly owner-only
+  const tokenVal = "fcm_token_example_1234567890_abcdef";
+  await assertSucceeds(
+    riderDb.doc(`users/${RIDER_UID}/fcmTokens/tok_1`).set({
+      token: tokenVal,
+      platform: "android",
+      deviceId: "dev_12345678",
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+  await assertFails(
+    outsiderDb.doc(`users/${RIDER_UID}/fcmTokens/tok_1`).get()
+  );
+  await assertFails(
+    outsiderDb.doc(`users/${RIDER_UID}/fcmTokens/tok_2`).set({
+      token: tokenVal,
+      platform: "android",
+      updatedAt: FieldValue.serverTimestamp(),
+    })
+  );
+
+  // Completed ride blocks typing writes, while allowing historical message read
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().doc(`users/${RIDER_UID}/rides/ride_chat_2`).update({ status: "completed" });
+  });
+  await assertSucceeds(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/messages/msg_r1`).get()
+  );
+  await assertFails(
+    driverDb.doc(`users/${RIDER_UID}/rides/ride_chat_2/typing/${DRIVER_UID}`).set({
+      userId: DRIVER_UID,
+      userRole: "driver",
+      isTyping: true,
+      lastTypingAt: FieldValue.serverTimestamp(),
+    })
+  );
+});
+
+
+
+

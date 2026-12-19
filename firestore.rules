@@ -85,15 +85,17 @@ service cloud.firestore {
 
     function isAdmin() {
       return isSignedIn() && (
-        request.auth.token.admin == true ||
-        request.auth.token.role == 'admin'
+        ('admin' in request.auth.token && request.auth.token.admin == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'admin')
       );
     }
 
     function isDriverApplicationAdmin() {
       return isAdmin() || (
         isSignedIn() &&
+        'email' in request.auth.token &&
         request.auth.token.email == 'yooooosef.tv@gmail.com' &&
+        'email_verified' in request.auth.token &&
         request.auth.token.email_verified == true
       );
     }
@@ -130,8 +132,8 @@ service cloud.firestore {
       let appPath = driverAppPath();
       let selfDriverPath = /databases/$(database)/documents/drivers/$(request.auth.uid);
       return isSignedIn() && (
-        request.auth.token.driver == true ||
-        request.auth.token.role == 'driver' ||
+        ('driver' in request.auth.token && request.auth.token.driver == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'driver') ||
         hasTokenDriverId() ||
         isAdmin() ||
         (exists(appPath) && get(appPath).data.status == 'approved') ||
@@ -143,18 +145,19 @@ service cloud.firestore {
       let driverPath = /databases/$(database)/documents/drivers/$(driverId);
       let hasDriver = isValidId(driverId) && exists(driverPath);
       let d = hasDriver ? get(driverPath).data : {};
-      let direct = hasDriver && (
+      let isApprovedDoc = hasDriver && ('verificationStatus' in d) && d.verificationStatus == 'approved';
+      let direct = isApprovedDoc && (
         driverId == request.auth.uid ||
         (hasTokenDriverId() && request.auth.token.driverId == driverId) ||
         ('userId' in d && d.userId == request.auth.uid)
       );
       let appPath = driverAppPath();
-      let linked = hasDriver && !direct && d.verificationStatus == 'approved' &&
+      let linked = isApprovedDoc && !direct &&
         exists(appPath) &&
         get(appPath).data.status == 'approved' &&
         'linkedDriverId' in get(appPath).data &&
         get(appPath).data.linkedDriverId == driverId;
-      return isSignedIn() && hasDriver && d.verificationStatus == 'approved' && (direct || linked);
+      return isSignedIn() && isApprovedDoc && (direct || linked);
     }
 
     function isApprovedLinkedDriver(driverId) {
@@ -179,7 +182,7 @@ service cloud.firestore {
         request.auth.uid == driverId ||
         (hasTokenDriverId() && request.auth.token.driverId == driverId) ||
         (hasDriver && 'userId' in d && d.userId == request.auth.uid) ||
-        (hasDriver && d.verificationStatus == 'approved' &&
+        (hasDriver && ('verificationStatus' in d) && d.verificationStatus == 'approved' &&
          exists(appPath) &&
          get(appPath).data.status == 'approved' &&
          'linkedDriverId' in get(appPath).data &&
@@ -260,7 +263,7 @@ service cloud.firestore {
              data.phoneVerified is bool &&
              (!('safetyAudioEnabled' in data) || data.safetyAudioEnabled is bool) &&
              data.city is string && data.city.size() >= 1 && data.city.size() <= 60 &&
-             (!('email' in data) || isValidEmail(data.email)) &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
              (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 24)) &&
              (!('rating' in data) || (data.rating is number && data.rating >= 1.0 && data.rating <= 5.0)) &&
              (!('totalTrips' in data) || (data.totalTrips is int && data.totalTrips >= 0)) &&
@@ -269,7 +272,12 @@ service cloud.firestore {
              (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 80)) &&
              (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 24)) &&
              (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
-             (!('photoUrl' in data) || data.photoUrl == null || isValidUrl(data.photoUrl));
+             (!('photoUrl' in data) || data.photoUrl == null || isValidUrl(data.photoUrl)) &&
+             (!('boundDeviceId' in data) || data.boundDeviceId == null || (data.boundDeviceId is string && data.boundDeviceId.size() <= 128)) &&
+             (!('boundDeviceLabel' in data) || data.boundDeviceLabel == null || (data.boundDeviceLabel is string && data.boundDeviceLabel.size() <= 120)) &&
+             (!('boundDeviceEmail' in data) || data.boundDeviceEmail == null || data.boundDeviceEmail == '' || isValidEmail(data.boundDeviceEmail)) &&
+             (!('boundAt' in data) || data.boundAt == null || isValidEpochMs(data.boundAt)) &&
+             (!('lastLoginMethod' in data) || (data.lastLoginMethod is string && data.lastLoginMethod.size() <= 32));
     }
 
     function isValidRideBooking(data, userId) {
@@ -346,7 +354,7 @@ service cloud.firestore {
                'status', 'lat', 'lng', 'heading', 'shiftId', 'verificationStatus', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'id', 'userId', 'fullName', 'phoneNumber', 'company', 'carNumber', 'plateNumber', 'activeVehicleId',
+               'id', 'userId', 'fullName', 'phoneNumber', 'email', 'company', 'carNumber', 'plateNumber', 'activeVehicleId',
                'status', 'lat', 'lng', 'heading', 'shiftId', 'shiftStartedAt', 'endedEarly',
                'endedEarlyReason', 'nationalId', 'vehicleModel', 'vehicleColor',
                'idFrontUrl', 'idBackUrl', 'criminalRecordUrl', 'licenseUrl', 'verificationStatus',
@@ -358,6 +366,7 @@ service cloud.firestore {
              (!('activeVehicleId' in data) || data.activeVehicleId == null || isValidId(data.activeVehicleId)) &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
              data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24 &&
+             (!('email' in data) || data.email == null || data.email == '' || isValidEmail(data.email)) &&
              data.company in ['elfayomy', 'other'] &&
              data.carNumber is string && data.carNumber.size() >= 1 && data.carNumber.size() <= 24 &&
              data.plateNumber is string && data.plateNumber.size() >= 1 && data.plateNumber.size() <= 32 &&
@@ -385,6 +394,33 @@ service cloud.firestore {
              (!('approvedAt' in data) || isValidEpochMs(data.approvedAt)) &&
              (!('locationUpdatedAt' in data) || isValidEpochMs(data.locationUpdatedAt)) &&
              isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidDriverVehicle(data, driverId) {
+      return data.keys().hasAll([
+               'driverId', 'vehicleModel', 'vehicleColor', 'carNumber', 'plateNumber', 'status'
+             ]) &&
+             data.keys().hasOnly([
+               'driverId', 'driverName', 'driverPhone', 'vehicleModel', 'vehicleColor',
+               'carNumber', 'plateNumber', 'frontPhotoUrl', 'rearPhotoUrl',
+               'leftPhotoUrl', 'rightPhotoUrl', 'interiorPhotoUrl',
+               'status', 'rejectionReason', 'isLegacy', 'createdAt', 'updatedAt'
+             ]) &&
+             data.driverId == driverId &&
+             isOptionalShortString(data, 'driverName', 100) &&
+             isOptionalShortString(data, 'driverPhone', 24) &&
+             data.vehicleModel is string && data.vehicleModel.size() >= 2 && data.vehicleModel.size() <= 100 &&
+             data.vehicleColor is string && data.vehicleColor.size() >= 1 && data.vehicleColor.size() <= 40 &&
+             data.carNumber is string && data.carNumber.size() >= 1 && data.carNumber.size() <= 24 &&
+             data.plateNumber is string && data.plateNumber.size() >= 3 && data.plateNumber.size() <= 32 &&
+             isOptionalShortString(data, 'frontPhotoUrl', 500) &&
+             isOptionalShortString(data, 'rearPhotoUrl', 500) &&
+             isOptionalShortString(data, 'leftPhotoUrl', 500) &&
+             isOptionalShortString(data, 'rightPhotoUrl', 500) &&
+             isOptionalShortString(data, 'interiorPhotoUrl', 500) &&
+             data.status in ['pending_review', 'approved', 'rejected', 'removal_requested', 'removed'] &&
+             isOptionalShortString(data, 'rejectionReason', 250) &&
+             (!('isLegacy' in data) || data.isLegacy is bool);
     }
 
     function hasApprovedActiveVehicle(driverId, data) {
@@ -864,8 +900,8 @@ service cloud.firestore {
     // Legacy Collections: /users/{userId} & Subcollections (Preserved)
     // ===============================================================
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isOwner(userId) || isDriverApplicationAdmin()) && isValidId(userId);
+      allow list: if isDriverApplicationAdmin();
 
       allow create: if isOwner(userId) &&
                        isValidId(userId) &&
@@ -874,7 +910,9 @@ service cloud.firestore {
                          'userId', 'displayName', 'email', 'phoneNumber', 'phoneVerified', 'city',
                          'rating', 'totalTrips', 'passkeyEnabled', 'driverModeActive',
                          'emergencyContactName', 'emergencyContactPhone', 'notificationsEnabled',
-                         'safetyAudioEnabled', 'photoUrl', 'createdAt', 'updatedAt'
+                         'safetyAudioEnabled', 'photoUrl',
+                         'boundDeviceId', 'boundDeviceLabel', 'boundDeviceEmail', 'boundAt', 'lastLoginMethod',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -885,21 +923,35 @@ service cloud.firestore {
                          request.auth.token.phone_number == incoming().phoneNumber)) &&
                        isValidResidentProfile(incoming(), userId);
 
-      allow update: if isOwner(userId) &&
-                       isValidId(userId) &&
-                       isValidResidentProfile(incoming(), userId) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
-                       (incoming().phoneVerified == existing().phoneVerified &&
-                        (incoming().phoneVerified == false ||
-                         ('phoneNumber' in existing() && incoming().phoneNumber == existing().phoneNumber))) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'email', 'phoneNumber', 'city',
-                         'totalTrips', 'passkeyEnabled', 'driverModeActive',
-                         'emergencyContactName', 'emergencyContactPhone', 'notificationsEnabled',
-                         'updatedAt', 'safetyAudioEnabled', 'photoUrl'
-                       ]);
+      allow update: if (
+                         isDriverApplicationAdmin() &&
+                         isValidId(userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'boundDeviceId', 'boundDeviceLabel', 'boundDeviceEmail', 'boundAt', 'updatedAt'
+                         ])
+                       ) || (
+                         isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidResidentProfile(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         (incoming().phoneVerified == existing().phoneVerified &&
+                          (incoming().phoneVerified == false ||
+                           ('phoneNumber' in existing() && incoming().phoneNumber == existing().phoneNumber))) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'email', 'phoneNumber', 'city',
+                           'totalTrips', 'passkeyEnabled', 'driverModeActive',
+                           'emergencyContactName', 'emergencyContactPhone', 'notificationsEnabled',
+                           'updatedAt', 'safetyAudioEnabled', 'photoUrl',
+                           'boundDeviceId', 'boundDeviceLabel', 'boundDeviceEmail', 'boundAt', 'lastLoginMethod'
+                         ]) &&
+                         (!('boundDeviceId' in incoming().diff(existing()).affectedKeys()) ||
+                          !('boundDeviceId' in existing()) ||
+                          existing().boundDeviceId == null ||
+                          existing().boundDeviceId == '' ||
+                          incoming().boundDeviceId == existing().boundDeviceId)
+                       );
 
       allow delete: if false;
 
@@ -919,7 +971,7 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'userId', 'firstName', 'fatherName', 'grandfatherName', 'familyName',
-                           'birthDate', 'nationalId', 'phoneNumber', 'vehicleType', 'vehicleModel',
+                           'birthDate', 'nationalId', 'phoneNumber', 'email', 'vehicleType', 'vehicleModel',
                            'vehicleColor', 'plateNumber', 'fleetNumber', 'profilePhotoUrl',
                            'idFrontUrl', 'idBackUrl', 'criminalRecordUrl', 'licenseUrl',
                            'status', 'createdAt', 'updatedAt'
@@ -932,6 +984,7 @@ service cloud.firestore {
                          incoming().birthDate is string && incoming().birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
                          incoming().nationalId is string && incoming().nationalId.matches('^[0-9]{14}$') &&
                          incoming().phoneNumber is string && incoming().phoneNumber.size() >= 8 && incoming().phoneNumber.size() <= 20 &&
+                         (!('email' in incoming()) || incoming().email == null || incoming().email == '' || isValidEmail(incoming().email)) &&
                          incoming().vehicleType is string && incoming().vehicleType.size() >= 2 && incoming().vehicleType.size() <= 30 &&
                          incoming().vehicleModel is string && incoming().vehicleModel.size() >= 2 && incoming().vehicleModel.size() <= 100 &&
                          incoming().vehicleColor in ['أزرق', 'رمادي', 'أبيض', 'أسود', 'برتقالي', 'أحمر'] &&
@@ -1037,21 +1090,86 @@ service cloud.firestore {
              (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data)));
 
           allow create: if isValidId(userId) && isValidId(rideId) && isValidId(messageId) &&
-            (get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status in ['assigned', 'arrived', 'in_progress']) &&
+            (get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status in ['accepted', 'assigned', 'arrived', 'in_progress']) &&
             incoming().keys().hasAll(['id', 'rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
-            incoming().keys().hasOnly(['id', 'rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+            incoming().keys().hasOnly([
+              'id', 'rideId', 'senderId', 'receiverId', 'senderRole', 'senderName',
+              'text', 'messageType', 'status', 'clientMsgId', 'deliveredAt', 'readAt', 'createdAt'
+            ]) &&
             incoming().id == messageId &&
             incoming().rideId == rideId &&
             incoming().senderId == request.auth.uid &&
             incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
             incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 400 &&
+            (!('receiverId' in incoming()) || incoming().receiverId == null || (incoming().receiverId is string && incoming().receiverId.size() <= 128)) &&
+            (!('messageType' in incoming()) || incoming().messageType in ['text', 'quick_reply', 'system']) &&
+            (!('status' in incoming()) || incoming().status == 'sent') &&
+            (!('clientMsgId' in incoming()) || incoming().clientMsgId == null || (incoming().clientMsgId is string && incoming().clientMsgId.size() <= 128)) &&
+            (!('deliveredAt' in incoming()) || incoming().deliveredAt == null) &&
+            (!('readAt' in incoming()) || incoming().readAt == null) &&
             incoming().createdAt == request.time &&
             ((isOwner(userId) && incoming().senderRole == 'passenger') ||
              (isDriver() &&
               isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data) &&
               incoming().senderRole == 'driver'));
 
-          allow update, delete: if false;
+          // Participants can only stamp delivery/read receipt fields; text & sender remain immutable
+          allow update: if isValidId(userId) && isValidId(rideId) && isValidId(messageId) &&
+            (isOwner(userId) ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data))) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['deliveredAt', 'readAt', 'status']) &&
+            (!('status' in incoming().diff(existing()).affectedKeys()) || incoming().status in ['sent', 'delivered', 'read']) &&
+            (!('deliveredAt' in incoming().diff(existing()).affectedKeys()) || incoming().deliveredAt == null || (incoming().deliveredAt is timestamp && incoming().deliveredAt <= request.time)) &&
+            (!('readAt' in incoming().diff(existing()).affectedKeys()) || incoming().readAt == null || (incoming().readAt is timestamp && incoming().readAt <= request.time));
+
+          allow delete: if false;
+        }
+
+        // Ephemeral real-time typing state per ride participant
+        match /typing/{participantUid} {
+          allow get, list: if isValidId(userId) && isValidId(rideId) &&
+            (isOwner(userId) || isDriverApplicationAdmin() ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data)));
+
+          allow create, update: if isValidId(userId) && isValidId(rideId) && isValidId(participantUid) &&
+            participantUid == request.auth.uid &&
+            (get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status in ['accepted', 'assigned', 'arrived', 'in_progress']) &&
+            (isOwner(userId) ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data))) &&
+            incoming().keys().hasAll(['userId', 'userRole', 'isTyping', 'lastTypingAt']) &&
+            incoming().keys().hasOnly(['userId', 'userRole', 'isTyping', 'lastTypingAt']) &&
+            incoming().userId == request.auth.uid &&
+            incoming().userRole in ['passenger', 'driver'] &&
+            incoming().isTyping is bool &&
+            incoming().lastTypingAt == request.time;
+
+          allow delete: if isValidId(userId) && isValidId(rideId) &&
+            participantUid == request.auth.uid;
+        }
+
+        // Atomic conversation metadata & unread counters
+        match /chat/{metaDoc} {
+          allow get: if metaDoc == 'summary' && isValidId(userId) && isValidId(rideId) &&
+            (isOwner(userId) || isDriverApplicationAdmin() ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data)));
+
+          allow create, update: if metaDoc == 'summary' && isValidId(userId) && isValidId(rideId) &&
+            (get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status in ['accepted', 'assigned', 'arrived', 'in_progress']) &&
+            (isOwner(userId) ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data))) &&
+            incoming().keys().hasOnly([
+              'rideId', 'passengerId', 'driverId', 'lastMessage', 'lastMessageAt',
+              'lastMessageSenderId', 'passengerUnreadCount', 'driverUnreadCount',
+              'status', 'updatedAt'
+            ]) &&
+            incoming().rideId == rideId &&
+            (!('lastMessage' in incoming()) || incoming().lastMessage == null || (incoming().lastMessage is string && incoming().lastMessage.size() <= 400)) &&
+            (!('passengerUnreadCount' in incoming()) || (incoming().passengerUnreadCount is int && incoming().passengerUnreadCount >= 0)) &&
+            (!('driverUnreadCount' in incoming()) || (incoming().driverUnreadCount is int && incoming().driverUnreadCount >= 0)) &&
+            (!('status' in incoming()) || incoming().status in ['active', 'closed']) &&
+            incoming().updatedAt == request.time;
+
+          allow list, delete: if false;
         }
       }
 
@@ -1133,6 +1251,26 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if false;
       }
+
+      // Per-device FCM push tokens (strictly owner-managed)
+      match /fcmTokens/{tokenId} {
+        allow get, list: if isOwner(userId) && isValidId(userId);
+
+        allow create, update: if isOwner(userId) &&
+                                 isValidId(userId) &&
+                                 isValidId(tokenId) &&
+                                 incoming().keys().hasAll(['token', 'platform', 'updatedAt']) &&
+                                 incoming().keys().hasOnly(['token', 'platform', 'deviceId', 'updatedAt']) &&
+                                 incoming().token is string &&
+                                 incoming().token.size() >= 20 &&
+                                 incoming().token.size() <= 512 &&
+                                 incoming().platform == 'android' &&
+                                 (!('deviceId' in incoming()) || incoming().deviceId == null || (incoming().deviceId is string && incoming().deviceId.size() <= 128)) &&
+                                 incoming().updatedAt is timestamp &&
+                                 incoming().updatedAt <= request.time;
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(tokenId);
+      }
     }
 
     // ===============================================================
@@ -1157,29 +1295,98 @@ service cloud.firestore {
 
       allow update: if isValidId(driverId) &&
                        incoming().id == existing().id &&
-                       ((isDriverApplicationAdmin() && isValidDriverProfile(incoming(), driverId)) ||
-                        canDriverOperationalUpdate(driverId) ||
-                        (isValidDriverProfile(incoming(), driverId) && isDriver() &&
-                         isDriverOwner(driverId) &&
-                         !incoming().diff(existing()).affectedKeys().hasAny(['verificationStatus', 'userId', 'approvedAt']) &&
-                         incoming().company == existing().company &&
-                         (incoming().status != 'available' || hasApprovedActiveVehicle(driverId, incoming())) &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'fullName', 'phoneNumber', 'carNumber', 'plateNumber',
-                           'status', 'lat', 'lng', 'heading', 'shiftId', 'shiftStartedAt',
-                           'endedEarly', 'endedEarlyReason', 'nationalId', 'vehicleModel',
-                           'vehicleColor', 'idFrontUrl', 'idBackUrl', 'criminalRecordUrl',
-                           'currentGateId', 'onboardPassengerCount', 'updatedAt'
-                         ]))
-                       );
+                       isDriverApplicationAdmin() &&
+                       isValidDriverProfile(incoming(), driverId);
+
+      allow update: if isValidId(driverId) &&
+                       incoming().id == existing().id &&
+                       canDriverOperationalUpdate(driverId);
+
+      allow update: if isValidId(driverId) &&
+                       incoming().id == existing().id &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'activeVehicleId', 'carNumber', 'plateNumber', 'vehicleModel', 'vehicleColor', 'updatedAt'
+                       ]) &&
+                       isApprovedDriverFor(driverId) &&
+                       existing().status == 'offline' &&
+                       incoming().status == 'offline' &&
+                       incoming().verificationStatus == existing().verificationStatus &&
+                       incoming().company == existing().company &&
+                       (!('userId' in existing()) || incoming().userId == existing().userId) &&
+                       incoming().activeVehicleId is string &&
+                       isValidId(incoming().activeVehicleId) &&
+                       exists(/databases/$(database)/documents/drivers/$(driverId)/vehicles/$(incoming().activeVehicleId)) &&
+                       get(/databases/$(database)/documents/drivers/$(driverId)/vehicles/$(incoming().activeVehicleId)).data.status == 'approved' &&
+                       get(/databases/$(database)/documents/drivers/$(driverId)/vehicles/$(incoming().activeVehicleId)).data.driverId == driverId &&
+                       isValidEpochMs(incoming().updatedAt);
+
+      allow update: if isValidId(driverId) &&
+                       incoming().id == existing().id &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'fullName', 'phoneNumber', 'carNumber', 'plateNumber',
+                         'status', 'lat', 'lng', 'heading', 'shiftId', 'shiftStartedAt',
+                         'endedEarly', 'endedEarlyReason', 'nationalId', 'vehicleModel',
+                         'vehicleColor', 'idFrontUrl', 'idBackUrl', 'criminalRecordUrl',
+                         'licenseUrl', 'currentGateId', 'onboardPassengerCount', 'updatedAt'
+                       ]) &&
+                       !incoming().diff(existing()).affectedKeys().hasAny(['verificationStatus', 'userId', 'approvedAt']) &&
+                       incoming().company == existing().company &&
+                       isDriver() &&
+                       isDriverOwner(driverId) &&
+                       (incoming().status != 'available' || hasApprovedActiveVehicle(driverId, incoming())) &&
+                       isValidDriverProfile(incoming(), driverId);
 
       allow delete: if isAdmin();
 
-      // Callable functions own vehicle submissions and reviews. Drivers can read their
-      // own records, while the authenticated fleet administrator can review all requests.
+      // Drivers can submit vehicles directly for admin review, request removal when offline,
+      // and admins review pending/removal requests directly in Firestore.
       match /vehicles/{vehicleId} {
         allow get, list: if isDriverApplicationAdmin() || isDriverOwner(driverId);
-        allow create, update, delete: if false;
+
+        allow create: if isValidId(vehicleId) &&
+                         isValidDriverVehicle(incoming(), driverId) &&
+                         (
+                           isDriverApplicationAdmin() ||
+                           (
+                             isDriver() &&
+                             isDriverOwner(driverId) &&
+                             incoming().createdAt == request.time &&
+                             incoming().updatedAt == request.time &&
+                             (
+                               (incoming().status == 'pending_review' &&
+                                (!('isLegacy' in incoming()) || incoming().isLegacy == false) &&
+                                isValidUrl(incoming().frontPhotoUrl) &&
+                                isValidUrl(incoming().rearPhotoUrl) &&
+                                isValidUrl(incoming().leftPhotoUrl) &&
+                                isValidUrl(incoming().rightPhotoUrl) &&
+                                isValidUrl(incoming().interiorPhotoUrl)) ||
+                               (vehicleId == 'legacy_primary' &&
+                                incoming().status == 'approved' &&
+                                incoming().isLegacy == true)
+                             )
+                           )
+                         );
+
+        allow update: if isValidId(vehicleId) &&
+                         isValidDriverVehicle(incoming(), driverId) &&
+                         incoming().driverId == existing().driverId &&
+                         (
+                           isDriverApplicationAdmin() ||
+                           (
+                             isApprovedDriverFor(driverId) &&
+                             existing().status == 'approved' &&
+                             incoming().status == 'removal_requested' &&
+                             get(/databases/$(database)/documents/drivers/$(driverId)).data.status == 'offline' &&
+                             (!('activeVehicleId' in get(/databases/$(database)/documents/drivers/$(driverId)).data) ||
+                              get(/databases/$(database)/documents/drivers/$(driverId)).data.activeVehicleId != vehicleId) &&
+                             incoming().carNumber == existing().carNumber &&
+                             incoming().plateNumber == existing().plateNumber &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                             incoming().updatedAt == request.time
+                           )
+                         );
+
+        allow delete: if isDriverApplicationAdmin();
       }
     }
 
@@ -1524,6 +1731,12 @@ service cloud.firestore {
          (resource.data.status == 'searching' || isRideDriver(resource.data)));
     }
 
+    // 14b. Admin Vehicle Review (CollectionGroup)
+    match /{path=**}/vehicles/{vehicleId} {
+      allow get, list: if isDriverApplicationAdmin() ||
+        (isDriver() && resource.data.driverId == callerDriverId());
+    }
+
     // 15. Admin Safety Recordings
     match /admin_safety_recordings/{recordingId} {
       allow read: if isDriverApplicationAdmin();
@@ -1553,7 +1766,7 @@ service cloud.firestore {
            existing().userId == request.auth.uid &&
            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'storageUrl', 'uploadError', 'updatedAt']))
         );
-      allow delete: if false;
+      allow delete: if isDriverApplicationAdmin();
     }
 
     // 16. Official Tariffs
@@ -1655,7 +1868,11 @@ service cloud.firestore {
     // 30. Post-Ride Driver Ratings (1 immutable rating per completed ride; low ratings <= 2 stars require reason)
     match /ride_ratings/{ratingId} {
       allow get, list: if isDriverApplicationAdmin() ||
-        (isSignedIn() && (resource.data.residentId == request.auth.uid || isApprovedDriverFor(resource.data.driverId)));
+        (isSignedIn() && (
+          resource.data.residentId == request.auth.uid ||
+          (isDriver() && resource.data.driverId == callerDriverId()) ||
+          isApprovedDriverFor(resource.data.driverId)
+        ));
 
       allow create: if isSignedIn() &&
         isValidId(ratingId) &&
@@ -1688,6 +1905,56 @@ service cloud.firestore {
         incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    // 31. Strict Single-Device Email Lock Registry (Cleared only by Admin)
+    match /email_device_locks/{emailHash} {
+      allow get: if isSignedIn();
+      allow list: if isDriverApplicationAdmin();
+
+      allow create: if isSignedIn() &&
+                       emailHash.matches('^[a-f0-9]{64}$') &&
+                       incoming().keys().hasAll([
+                         'emailHash', 'email', 'ownerUid', 'boundDeviceId', 'boundDeviceLabel', 'boundAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'emailHash', 'email', 'ownerUid', 'boundDeviceId', 'boundDeviceLabel', 'boundAt', 'updatedAt'
+                       ]) &&
+                       incoming().emailHash == emailHash &&
+                       isValidEmail(incoming().email) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().boundDeviceId is string &&
+                       incoming().boundDeviceId.size() >= 8 &&
+                       incoming().boundDeviceId.size() <= 128 &&
+                       incoming().boundDeviceLabel is string &&
+                       incoming().boundDeviceLabel.size() <= 120 &&
+                       isValidEpochMs(incoming().boundAt) &&
+                       isValidEpochMs(incoming().updatedAt);
+
+      allow update: if (
+                         isDriverApplicationAdmin() &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'boundDeviceId', 'boundDeviceLabel', 'boundAt', 'updatedAt'
+                         ])
+                       ) || (
+                         isSignedIn() &&
+                         (!('boundDeviceId' in existing()) ||
+                          existing().boundDeviceId == null ||
+                          existing().boundDeviceId == '') &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'ownerUid', 'boundDeviceId', 'boundDeviceLabel', 'boundAt', 'updatedAt'
+                         ]) &&
+                         incoming().ownerUid == request.auth.uid &&
+                         incoming().boundDeviceId is string &&
+                         incoming().boundDeviceId.size() >= 8 &&
+                         incoming().boundDeviceId.size() <= 128 &&
+                         incoming().boundDeviceLabel is string &&
+                         incoming().boundDeviceLabel.size() <= 120 &&
+                         isValidEpochMs(incoming().boundAt) &&
+                         isValidEpochMs(incoming().updatedAt)
+                       );
+
+      allow delete: if isDriverApplicationAdmin();
     }
   }
 }

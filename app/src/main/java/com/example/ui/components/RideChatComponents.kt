@@ -23,10 +23,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.RideBooking
@@ -130,10 +137,15 @@ fun RideChatModalSheet(
     isDriver: Boolean,
     peerName: String,
     onSendMessage: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    chatError: String? = null,
+    isSending: Boolean = false,
+    onRetry: () -> Unit = {},
+    onDismissError: () -> Unit = {}
 ) {
     val colors = ShuttleTheme.colors
     var draftText by remember { mutableStateOf("") }
+    var lastAttemptedText by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     val cairoTimeFormat = remember {
         SimpleDateFormat("hh:mm a", Locale.forLanguageTag("ar-EG")).apply {
@@ -162,6 +174,15 @@ fun RideChatModalSheet(
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    fun submitDraft() {
+        val clean = draftText.trim()
+        if (clean.isNotEmpty()) {
+            lastAttemptedText = clean
+            onSendMessage(clean)
+            draftText = ""
         }
     }
 
@@ -213,6 +234,71 @@ fun RideChatModalSheet(
 
             HorizontalDivider(color = colors.borderLight)
 
+            if (!chatError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.errorSoft,
+                    border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("ride_chat_error_banner")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = colors.errorAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = chatError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.errorAccent,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            onClick = {
+                                val retryMsg = lastAttemptedText
+                                onDismissError()
+                                if (!retryMsg.isNullOrBlank()) {
+                                    draftText = retryMsg
+                                    lastAttemptedText = null
+                                } else {
+                                    onRetry()
+                                }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.cardSurface,
+                            border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.4f)),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "إعادة المحاولة",
+                                    tint = colors.errorAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = if (!lastAttemptedText.isNullOrBlank()) "استعادة" else "تحديث",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.errorAccent
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -240,6 +326,7 @@ fun RideChatModalSheet(
                 } else {
                     items(messages, key = { it.id }) { msg ->
                         val isMine = msg.senderId == currentUserId
+                        val isPending = msg.id.startsWith("pending_")
                         val timestampText = msg.createdAt?.toDate()?.let { date ->
                             cairoTimeFormat.format(date)
                         } ?: cairoTimeFormat.format(Date())
@@ -255,7 +342,11 @@ fun RideChatModalSheet(
                                     bottomStart = if (isMine) 16.dp else 4.dp,
                                     bottomEnd = if (isMine) 4.dp else 16.dp
                                 ),
-                                color = if (isMine) PrimaryBlue else colors.subtleSurface,
+                                color = if (isMine) {
+                                    if (isPending) PrimaryBlue.copy(alpha = 0.78f) else PrimaryBlue
+                                } else {
+                                    colors.subtleSurface
+                                },
                                 border = if (isMine) null else BorderStroke(1.dp, colors.borderLight),
                                 modifier = Modifier.widthIn(max = 280.dp)
                             ) {
@@ -275,12 +366,31 @@ fun RideChatModalSheet(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = if (isMine) PureWhite else colors.headingInk
                                     )
-                                    Text(
-                                        text = timestampText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isMine) PureWhite.copy(alpha = 0.78f) else colors.textSecondary,
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         modifier = Modifier.align(Alignment.End)
-                                    )
+                                    ) {
+                                        if (isPending) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Schedule,
+                                                contentDescription = "جاري الإرسال",
+                                                tint = PureWhite.copy(alpha = 0.85f),
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                            Text(
+                                                text = "جاري الإرسال...",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = PureWhite.copy(alpha = 0.85f)
+                                            )
+                                        } else {
+                                            Text(
+                                                text = timestampText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isMine) PureWhite.copy(alpha = 0.78f) else colors.textSecondary
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -298,7 +408,10 @@ fun RideChatModalSheet(
             ) {
                 quickReplies.forEach { reply ->
                     Surface(
-                        onClick = { onSendMessage(reply) },
+                        onClick = {
+                            lastAttemptedText = reply
+                            onSendMessage(reply)
+                        },
                         shape = RoundedCornerShape(999.dp),
                         color = colors.blueTintSoft,
                         border = BorderStroke(1.dp, colors.blueBorder),
@@ -330,6 +443,8 @@ fun RideChatModalSheet(
                     onValueChange = { draftText = it },
                     placeholder = { Text("اكتب رسالتك هنا...") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitDraft() }),
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .weight(1f)
@@ -341,21 +456,23 @@ fun RideChatModalSheet(
                     border = BorderStroke(1.dp, if (draftText.isNotBlank()) PrimaryBlue else colors.borderLight)
                 ) {
                     IconButton(
-                        onClick = {
-                            val clean = draftText.trim()
-                            if (clean.isNotEmpty()) {
-                                onSendMessage(clean)
-                                draftText = ""
-                            }
-                        },
+                        onClick = { submitDraft() },
                         enabled = draftText.isNotBlank(),
                         modifier = Modifier.testTag("ride_chat_send_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.Send,
-                            contentDescription = "إرسال الرسالة",
-                            tint = if (draftText.isNotBlank()) PureWhite else colors.textSecondary
-                        )
+                        if (isSending) {
+                            CircularProgressIndicator(
+                                strokeWidth = 2.dp,
+                                color = if (draftText.isNotBlank()) PureWhite else colors.accentBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.Send,
+                                contentDescription = "إرسال الرسالة",
+                                tint = if (draftText.isNotBlank()) PureWhite else colors.textSecondary
+                            )
+                        }
                     }
                 }
             }

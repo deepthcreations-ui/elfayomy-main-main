@@ -85,6 +85,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -258,7 +259,11 @@ fun MainMapScreen(
     chatMessages: List<RideChatMessage> = emptyList(),
     unreadChatCount: Int = 0,
     onSendChatMessage: (RideBooking, String) -> Unit = { _, _ -> },
-    onChatSheetOpenChange: (Boolean) -> Unit = {}
+    onChatSheetOpenChange: (Boolean) -> Unit = {},
+    chatError: String? = null,
+    isSendingChat: Boolean = false,
+    onRetryChat: () -> Unit = {},
+    onDismissChatError: () -> Unit = {}
 ) {
     val colors = ShuttleTheme.colors
     val floatingSurfaceColor = colors.cardSurface.copy(alpha = if (colors.isDark) 0.94f else 0.96f)
@@ -277,6 +282,9 @@ fun MainMapScreen(
     var showRiderChatSheet by remember(shownRide?.id) { mutableStateOf(false) }
     LaunchedEffect(showRiderChatSheet) {
         onChatSheetOpenChange(showRiderChatSheet)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onChatSheetOpenChange(false) }
     }
     LaunchedEffect(shownRide?.id, shownRide?.statusEnum) {
         if (shownRide?.statusEnum in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)) {
@@ -302,10 +310,12 @@ fun MainMapScreen(
     val rawAssignedCar = fleetCars.firstOrNull { it.driverId == assignedDriverId }
     val rideLocationUpdatedAt = shownRide?.driverLocationUpdatedAt?.toDate()?.time ?: 0L
     val latestAssignedLocationUpdatedAt = maxOf(rideLocationUpdatedAt, rawAssignedCar?.locationUpdatedAtMillis ?: 0L)
-    val rideHasFreshPosition = shownRide != null &&
-        isValidDriverCoordinate(shownRide.driverLat, shownRide.driverLng) &&
-        isFreshDriverLocation(rideLocationUpdatedAt, locationFreshnessNow)
+    val rideHasValidPosition = shownRide != null &&
+        isValidDriverCoordinate(shownRide.driverLat, shownRide.driverLng)
     val freshAssignedFleetCar = liveFleetCars.firstOrNull { it.driverId == assignedDriverId }
+    val bestAssignedFleetCar = freshAssignedFleetCar ?: rawAssignedCar?.takeIf {
+        isValidDriverCoordinate(it.latitude, it.longitude)
+    }
     val rideTrackingCar = remember(
         shownRide?.id,
         shownRide?.driverId,
@@ -315,18 +325,18 @@ fun MainMapScreen(
         shownRide?.vehicleModel,
         shownRide?.vehiclePlate,
         rideLocationUpdatedAt,
-        rideHasFreshPosition,
-        freshAssignedFleetCar
+        rideHasValidPosition,
+        bestAssignedFleetCar
     ) {
-        if (!rideHasFreshPosition || shownRide == null) {
-            freshAssignedFleetCar
-        } else if (freshAssignedFleetCar != null &&
-            freshAssignedFleetCar.locationUpdatedAtMillis > rideLocationUpdatedAt
+        if (shownRide == null) {
+            bestAssignedFleetCar
+        } else if (bestAssignedFleetCar != null &&
+            (!rideHasValidPosition || bestAssignedFleetCar.locationUpdatedAtMillis >= rideLocationUpdatedAt)
         ) {
-            freshAssignedFleetCar
-        } else {
+            bestAssignedFleetCar
+        } else if (rideHasValidPosition) {
             val carNumber = shownRide.vehicleModel?.let { Regex("\\d+").find(it)?.value } ?: "السائق"
-            (freshAssignedFleetCar ?: ShuttleFleetCar(
+            (bestAssignedFleetCar ?: ShuttleFleetCar(
                 driverId = shownRide.driverId,
                 vehicleId = shownRide.vehicleId,
                 carNumber = carNumber,
@@ -345,6 +355,8 @@ fun MainMapScreen(
                 longitude = shownRide.driverLng!!,
                 locationUpdatedAtMillis = rideLocationUpdatedAt
             )
+        } else {
+            null
         }
     }
     val activeTrackingStatus = shownRide?.statusEnum in setOf(
@@ -823,48 +835,24 @@ fun MainMapScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
-                // Single curved action pill that opens the curved Tariffs & Safety popup
+                // Compact icon-only floating button that opens the Tariffs & Safety popup
                 Surface(
                     onClick = { showQuickToolsPopup = true },
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = floatingSurfaceColor,
                     border = BorderStroke(1.2.dp, colors.blueBorder.copy(alpha = 0.9f)),
-                    shadowElevation = if (colors.isDark) 10.dp else 7.dp,
+                    shadowElevation = if (colors.isDark) 10.dp else 6.dp,
                     modifier = Modifier
-                        .heightIn(min = 48.dp)
+                        .size(48.dp)
                         .testTag("map_quick_tools_button")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(colors.blueTint)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Shield,
-                                contentDescription = "الأسعار والأمان",
-                                tint = colors.accentBlue,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "الأسعار والأمان",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = colors.headingInk
-                            )
-                            Text(
-                                text = "التعريفة • السلامة",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = colors.textSecondary
-                            )
-                        }
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Shield,
+                            contentDescription = "الأسعار والأمان",
+                            tint = colors.accentBlue,
+                            modifier = Modifier.size(21.dp)
+                        )
                     }
                 }
 
@@ -1005,7 +993,10 @@ fun MainMapScreen(
                                 onCallDriver = { onCallDriver(shownRide) },
                                 onAdvanceStatus = onAdvanceRideStatus,
                                 onOpenSafety = onOpenSafety,
-                                onRetryRideSearch = onRetryRideSearch,
+                                onRetryRideSearch = { rideToRetry ->
+                                    isActiveRideSheetCollapsed = true
+                                    onRetryRideSearch(rideToRetry)
+                                },
                                 unreadChatCount = unreadChatCount,
                                 onOpenChat = { showRiderChatSheet = true }
                             )
@@ -1039,7 +1030,11 @@ fun MainMapScreen(
             isDriver = false,
             peerName = shownRide.driverName ?: "كابتن الفيومي",
             onSendMessage = { text -> onSendChatMessage(shownRide, text) },
-            onDismiss = { showRiderChatSheet = false }
+            onDismiss = { showRiderChatSheet = false },
+            chatError = chatError,
+            isSending = isSendingChat,
+            onRetry = onRetryChat,
+            onDismissError = onDismissChatError
         )
     }
 
@@ -2074,8 +2069,8 @@ private fun BookingSheetContent(
     } else {
         val inf = rememberInfiniteTransition(label = "fleet_live_pulse")
         val p by inf.animateFloat(
-            initialValue = 0.78f,
-            targetValue = 1.18f,
+            initialValue = 0.8f,
+            targetValue = 1.15f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -2085,8 +2080,11 @@ private fun BookingSheetContent(
         p
     }
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        // Sleek balanced summary header row (tap to customize vehicle & ride mode)
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        // Calm, coordinated summary strip: mode + fare + distance/ETA + customize toggle
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -2097,42 +2095,27 @@ private fun BookingSheetContent(
                 .clickable(onClick = onToggleExpand)
                 .padding(vertical = 2.dp)
         ) {
-            Surface(
-                shape = RoundedCornerShape(13.dp),
-                color = colors.blueTintSoft,
-                border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.8f)),
-                modifier = Modifier.size(42.dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = Icons.Outlined.DirectionsCar,
-                        contentDescription = null,
-                        tint = colors.accentBlue,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "شاتل الفيومي",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        text = bookingState.rideMode.arabicLabel,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                         color = colors.headingInk,
                         maxLines = 1
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (availableCount > 0) colors.successSoft else colors.subtleSurface,
-                        border = BorderStroke(
-                            1.dp,
-                            if (availableCount > 0) colors.successAccent.copy(alpha = 0.30f) else colors.borderLight
-                        )
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (availableCount > 0) colors.successSoft else colors.subtleSurface
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Box(
                                 modifier = Modifier
@@ -2150,31 +2133,27 @@ private fun BookingSheetContent(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${bookingState.rideMode.arabicLabel} • ${bookingState.estimatedDistanceKm} كم • ${bookingState.estimatedDurationMinutes} د",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "${bookingState.estimatedDistanceKm} كم • ${bookingState.estimatedDurationMinutes} د • ${bookingState.fareRuleLabel}",
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.blueTintSoft,
-                border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.85f))
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${bookingState.estimatedFareEgp.toInt()} ج.م",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = colors.accentBlue
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = if (isExpanded) "إخفاء" else "خيارات",
+                        text = if (isExpanded) "إخفاء" else "تخصيص",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = colors.accentBlue
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
                     Icon(
                         imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowDown else Icons.Outlined.KeyboardArrowUp,
                         contentDescription = null,
@@ -2186,62 +2165,62 @@ private fun BookingSheetContent(
         }
 
         AnimatedVisibility(visible = isExpanded) {
-            Column {
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Animated Ride mode selector (مخصوص vs تحميل للفرد)
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Unified Segmented Mode Toggle (مخصوص vs تحميل للفرد)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.subtleSurface,
+                    border = BorderStroke(1.dp, colors.borderLight),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    RideMode.entries.forEach { mode ->
-                        val selected = bookingState.rideMode == mode
-                        val bg by animateColorAsState(
-                            targetValue = if (selected) colors.blueTint else colors.subtleSurface,
-                            label = "mode_bg_${mode.wireValue}"
-                        )
-                        val borderCol by animateColorAsState(
-                            targetValue = if (selected) colors.accentBlue else colors.borderLight,
-                            label = "mode_border_${mode.wireValue}"
-                        )
-                        Surface(
-                            onClick = { onSelectRideMode(mode) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = bg,
-                            border = BorderStroke(width = if (selected) 1.5.dp else 1.dp, color = borderCol),
-                            shadowElevation = if (selected && !colors.isDark) 2.dp else 0.dp,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("ride_mode_${mode.wireValue}")
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(4.dp)
+                    ) {
+                        RideMode.entries.forEach { mode ->
+                            val selected = bookingState.rideMode == mode
+                            val bg by animateColorAsState(
+                                targetValue = if (selected) colors.cardSurface else Color.Transparent,
+                                label = "mode_bg_${mode.wireValue}"
+                            )
+                            Surface(
+                                onClick = { onSelectRideMode(mode) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = bg,
+                                border = if (selected) BorderStroke(1.dp, colors.blueBorder) else null,
+                                shadowElevation = if (selected && !colors.isDark) 2.dp else 0.dp,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("ride_mode_${mode.wireValue}")
                             ) {
-                                Icon(
-                                    imageVector = if (mode == RideMode.PRIVATE) Icons.Outlined.DirectionsCar else Icons.Outlined.Group,
-                                    contentDescription = null,
-                                    tint = if (selected) colors.accentBlue else colors.textSecondary,
-                                    modifier = Modifier.size(17.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (mode == RideMode.PRIVATE) "مخصوص" else "تحميل للفرد",
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
-                                    ),
-                                    color = if (selected) colors.headingInk else colors.textPrimary,
-                                    maxLines = 1
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (mode == RideMode.PRIVATE) Icons.Outlined.DirectionsCar else Icons.Outlined.Group,
+                                        contentDescription = null,
+                                        tint = if (selected) colors.accentBlue else colors.textSecondary,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (mode == RideMode.PRIVATE) "مخصوص" else "تحميل للفرد",
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                        ),
+                                        color = if (selected) colors.headingInk else colors.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Editorial Car Selection Cards (أقرب عربية + 12, 13, 14, ...)
+                // Compact Horizontal Shuttle Car Chips (أقرب عربية + 12, 13, ...)
                 val availableCars = fleetCars.filter { it.isAvailable }.sortedBy { car ->
                     DreamlandCatalog.haversineKm(
                         bookingState.pickup.latitude,
@@ -2250,43 +2229,9 @@ private fun BookingSheetContent(
                         car.longitude
                     )
                 }
-                val nearestAvailableCar = availableCars.firstOrNull()
-                if (bookingState.selectedCarNumber == null && nearestAvailableCar != null) {
-                    val nearestDistanceKm = DreamlandCatalog.haversineKm(
-                        bookingState.pickup.latitude,
-                        bookingState.pickup.longitude,
-                        nearestAvailableCar.latitude,
-                        nearestAvailableCar.longitude
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.blueTintSoft,
-                        border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.7f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.successAccent)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "أقرب موقع حي: شاتل ${nearestAvailableCar.carNumber} • ${"%.1f".format(nearestDistanceKm)} كم",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.headingInk
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                }
 
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     item(key = "auto") {
@@ -2296,83 +2241,41 @@ private fun BookingSheetContent(
                             targetValue = if (selected) selectedAutoBg else colors.subtleSurface,
                             label = "auto_car_bg"
                         )
-                        val cardScale by animateFloatAsState(
-                            targetValue = if (selected && !reduceMotion) 1.02f else 1f,
-                            label = "auto_car_scale"
-                        )
                         Surface(
                             onClick = { onSelectShuttleCar(null) },
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = cardBg,
                             border = BorderStroke(
                                 width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) selectedAutoBg else colors.blueBorder.copy(alpha = 0.75f)
+                                color = if (selected) selectedAutoBg else colors.borderLight
                             ),
-                            shadowElevation = if (selected && !colors.isDark) 6.dp else 1.dp,
                             modifier = Modifier
-                                .width(142.dp)
-                                .scale(cardScale)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("car_chip_auto")
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) PureWhite.copy(alpha = 0.18f) else colors.blueTint
-                                    ) {
-                                        Text(
-                                            text = "تلقائي",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = if (selected) PureWhite else colors.accentBlue,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = null,
-                                            tint = PureWhite,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) PureWhite.copy(alpha = 0.14f) else colors.cardSurface)
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.img_gemini_shuttle_vehicle),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(width = 76.dp, height = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                Icon(
+                                    imageVector = Icons.Outlined.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = if (selected) PureWhite else colors.accentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = "أقرب عربية",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) PureWhite else colors.headingInk
+                                    )
+                                    Text(
+                                        text = "اختيار تلقائي",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = if (selected) PureWhite.copy(alpha = 0.8f) else colors.textSecondary
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "أقرب عربية",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (selected) PureWhite else colors.headingInk
-                                )
-                                Text(
-                                    text = "أسرع استجابة متاحة",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                    color = if (selected) PureWhite.copy(alpha = 0.8f) else colors.textSecondary,
-                                    maxLines = 1
-                                )
                             }
                         }
                     }
@@ -2380,22 +2283,18 @@ private fun BookingSheetContent(
                     if (availableCars.isEmpty()) {
                         item(key = "no_available_cars") {
                             Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = colors.blueTintSoft,
-                                border = BorderStroke(1.dp, colors.blueBorder)
+                                shape = RoundedCornerShape(16.dp),
+                                color = colors.subtleSurface,
+                                border = BorderStroke(1.dp, colors.borderLight),
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
-                                Column(
-                                    verticalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 22.dp)
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
                                 ) {
                                     Text(
-                                        text = "لا توجد عربيات متاحة الآن",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = colors.headingInk
-                                    )
-                                    Text(
-                                        text = "سيتم عرض أقرب كابتن فور اتصاله",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        text = "لا توجد عربيات متاحة حالياً",
+                                        style = MaterialTheme.typography.labelMedium,
                                         color = colors.textSecondary
                                     )
                                 }
@@ -2415,184 +2314,56 @@ private fun BookingSheetContent(
                             targetValue = if (selected) PrimaryBlue else colors.subtleSurface,
                             label = "car_bg_${car.carNumber}"
                         )
-                        val cardScale by animateFloatAsState(
-                            targetValue = if (selected && !reduceMotion) 1.02f else 1f,
-                            label = "car_scale_${car.carNumber}"
-                        )
                         Surface(
                             onClick = { onSelectShuttleCar(car.carNumber) },
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = cardBg,
                             border = BorderStroke(
                                 width = if (selected) 1.5.dp else 1.dp,
-                                color = if (selected) PrimaryBlue else colors.blueBorder.copy(alpha = 0.75f)
+                                color = if (selected) PrimaryBlue else colors.borderLight
                             ),
-                            shadowElevation = if (selected && !colors.isDark) 6.dp else 1.dp,
                             modifier = Modifier
-                                .width(152.dp)
-                                .scale(cardScale)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .testTag("car_chip_${car.carNumber}")
                         ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = if (selected) PureWhite.copy(alpha = 0.2f) else colors.successSoft
-                                    ) {
-                                        Text(
-                                            text = "حي • ${"%.1f".format(distKm)} كم",
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp
-                                            ),
-                                            color = if (selected) PureWhite else colors.successAccent,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (selected) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CheckCircle,
-                                            contentDescription = null,
-                                            tint = PureWhite,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(if (selected) PureWhite.copy(alpha = 0.16f) else colors.cardSurface)
-                                ) {
-                                    Image(
-                                        painter = painterResource(id = R.drawable.img_gemini_shuttle_vehicle),
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier
-                                            .size(width = 76.dp, height = 42.dp)
-                                            .clip(RoundedCornerShape(10.dp))
+                                Column {
+                                    Text(
+                                        text = "شاتل ${car.carNumber}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) PureWhite else colors.headingInk
+                                    )
+                                    Text(
+                                        text = "${"%.1f".format(distKm)} كم",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = if (selected) PureWhite.copy(alpha = 0.85f) else colors.successAccent
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "شاتل ${car.carNumber}",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
-                                    color = if (selected) PureWhite else colors.headingInk
-                                )
-                                Text(
-                                    text = car.plateNumber.ifBlank { car.vehicleModel },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = if (selected) PureWhite.copy(alpha = 0.85f) else colors.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CheckCircle,
+                                        contentDescription = null,
+                                        tint = PureWhite,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Route & Official Union Fare Summary
-                ShuttleCard(
-                    containerColor = colors.blueTintSoft,
-                    borderColor = colors.blueBorder.copy(alpha = 0.8f),
-                    cornerRadius = 16.dp,
-                    padding = 10.dp,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        EstimateMetric(
-                            icon = Icons.Outlined.Route,
-                            label = "المسافة",
-                            value = "${bookingState.estimatedDistanceKm} كم",
-                            modifier = Modifier.weight(1f)
-                        )
-                        VerticalDivider(
-                            color = colors.blueBorder,
-                            modifier = Modifier.height(30.dp)
-                        )
-                        EstimateMetric(
-                            icon = Icons.Outlined.AccessTime,
-                            label = "الوصول",
-                            value = "${bookingState.estimatedDurationMinutes} د",
-                            modifier = Modifier.weight(1f)
-                        )
-                        VerticalDivider(
-                            color = colors.blueBorder,
-                            modifier = Modifier.height(30.dp)
-                        )
-                        EstimateMetric(
-                            icon = Icons.Outlined.Payments,
-                            label = "التعريفة",
-                            value = "${bookingState.estimatedFareEgp.toInt()} ج.م",
-                            highlight = true,
-                            modifier = Modifier.weight(1.1f)
-                        )
                     }
                 }
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
-
         ShuttlePrimaryButton(
-            text = "مراجعة الرحلة • ${bookingState.estimatedFareEgp.toInt()} ج.م",
+            text = "اطلب الرحلة • ${bookingState.estimatedFareEgp.toInt()} ج.م",
             onClick = onReviewBooking,
             isLoading = bookingState.isBookingSubmitting,
             enabled = fleetCars.any { it.isAvailable },
             testTag = "confirm_booking_button"
-        )
-    }
-}
-
-@Composable
-private fun EstimateMetric(
-    icon: ImageVector,
-    label: String,
-    value: String,
-    highlight: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val colors = ShuttleTheme.colors
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (highlight) colors.accentBlue else colors.textSecondary,
-                modifier = Modifier.size(14.dp)
-            )
-            Spacer(modifier = Modifier.width(3.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textSecondary,
-                maxLines = 1
-            )
-        }
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = if (highlight) colors.headingInk else colors.textPrimary
         )
     }
 }
@@ -2977,26 +2748,17 @@ private fun ActiveRideBottomContent(
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         onClick = onOpenSafety,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = CircleShape,
                         color = colors.errorSoft,
                         border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.35f)),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.Shield,
                                 contentDescription = "السلامة",
                                 tint = colors.errorAccent,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "السلامة",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.errorAccent
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }

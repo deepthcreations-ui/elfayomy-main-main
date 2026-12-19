@@ -71,6 +71,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -216,7 +217,11 @@ fun DriverPortalScreen(
     chatMessages: List<RideChatMessage> = emptyList(),
     unreadChatCount: Int = 0,
     onSendChatMessage: (RideBooking, String) -> Unit = { _, _ -> },
-    onChatSheetOpenChange: (Boolean) -> Unit = {}
+    onChatSheetOpenChange: (Boolean) -> Unit = {},
+    chatError: String? = null,
+    isSendingChat: Boolean = false,
+    onRetryChat: () -> Unit = {},
+    onDismissChatError: () -> Unit = {}
 ) {
     val colors = ShuttleTheme.colors
     var activeTab by remember { mutableStateOf(DriverPortalTab.HOME) }
@@ -310,7 +315,11 @@ fun DriverPortalScreen(
                     chatMessages = chatMessages,
                     unreadChatCount = unreadChatCount,
                     onSendChatMessage = onSendChatMessage,
-                    onChatSheetOpenChange = onChatSheetOpenChange
+                    onChatSheetOpenChange = onChatSheetOpenChange,
+                    chatError = chatError,
+                    isSendingChat = isSendingChat,
+                    onRetryChat = onRetryChat,
+                    onDismissChatError = onDismissChatError
                 )
 
                 DriverPortalTab.RIDES -> DriverRidesTab(
@@ -450,7 +459,11 @@ private fun DriverHomeMapTab(
     chatMessages: List<RideChatMessage> = emptyList(),
     unreadChatCount: Int = 0,
     onSendChatMessage: (RideBooking, String) -> Unit = { _, _ -> },
-    onChatSheetOpenChange: (Boolean) -> Unit = {}
+    onChatSheetOpenChange: (Boolean) -> Unit = {},
+    chatError: String? = null,
+    isSendingChat: Boolean = false,
+    onRetryChat: () -> Unit = {},
+    onDismissChatError: () -> Unit = {}
 ) {
     val colors = ShuttleTheme.colors
     val floatingSurface = colors.cardSurface.copy(alpha = if (colors.isDark) 0.94f else 0.98f)
@@ -465,6 +478,9 @@ private fun DriverHomeMapTab(
 
     LaunchedEffect(showDriverChatSheet) {
         onChatSheetOpenChange(showDriverChatSheet)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onChatSheetOpenChange(false) }
     }
 
     LaunchedEffect(incomingRequest?.id) {
@@ -986,7 +1002,10 @@ private fun DriverHomeMapTab(
                             onCollectFare = { onCollectFare(activeRide) },
                             onCancelRide = { onCancelRide(activeRide) },
                             onCallRider = { onCallRider(activeRide) },
-                            onOpenChat = { showDriverChatSheet = true }
+                            onOpenChat = {
+                                showRidePanel = false
+                                showDriverChatSheet = true
+                            }
                         )
                         incomingRequest != null -> IncomingRideRequestSheet(
                             ride = incomingRequest,
@@ -1031,7 +1050,11 @@ private fun DriverHomeMapTab(
                 isDriver = true,
                 peerName = "راكب الفيومي",
                 onSendMessage = { text -> onSendChatMessage(activeRide, text) },
-                onDismiss = { showDriverChatSheet = false }
+                onDismiss = { showDriverChatSheet = false },
+                chatError = chatError,
+                isSending = isSendingChat,
+                onRetry = onRetryChat,
+                onDismissError = onDismissChatError
             )
         }
     }

@@ -2,13 +2,27 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +30,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,18 +52,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AdminPanelSettings
 import androidx.compose.material.icons.outlined.AttachMoney
 import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.LockOpen
 import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Phone
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarRate
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -60,11 +83,13 @@ import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -80,7 +105,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -99,6 +127,7 @@ import com.example.data.model.DriverVehicle
 import com.example.data.model.DriverGoalSettings
 import com.example.data.model.DreamlandCatalog
 import com.example.data.model.OfficialTariffItem
+import com.example.data.model.ResidentProfile
 import com.example.data.model.RideBooking
 import com.example.data.model.RideRating
 import com.example.data.model.SafetyAudioRecording
@@ -124,6 +153,7 @@ private enum class AdminTab(val label: String, val icon: ImageVector) {
     KYC("السائقون", Icons.Outlined.Badge),
     VEHICLES("العربيات", Icons.Outlined.DirectionsCar),
     FLEET("الأسطول", Icons.Outlined.DirectionsCar),
+    DEVICES("الأجهزة", Icons.Outlined.Devices),
     GOALS("الأهداف", Icons.Outlined.TrendingUp),
     AUDIO("الأمان", Icons.Outlined.GraphicEq),
     RATINGS("تقييمات السواقين", Icons.Outlined.StarRate),
@@ -136,6 +166,7 @@ fun AdminDashboardScreen(
     vehicleRequests: List<DriverVehicle>,
     applicationsError: String?,
     fleetDrivers: List<ShuttleDriver>,
+    users: List<ResidentProfile> = emptyList(),
     safetyRecordings: List<SafetyAudioRecording>,
     safetyRecordingsError: String? = null,
     rideRatings: List<RideRating> = emptyList(),
@@ -151,6 +182,9 @@ fun AdminDashboardScreen(
     onReviewDriverVehicle: (DriverVehicle, Boolean, String) -> Unit,
     onUpdateTariff: (OfficialTariffItem, Int) -> Unit,
     onUpdateDriverGoals: (DriverGoalSettings) -> Unit = {},
+    onUnlockUserDevice: (ResidentProfile) -> Unit = {},
+    onDeleteAllSafetyRecordings: () -> Unit = {},
+    onRetryRatings: () -> Unit = {},
     onBack: () -> Unit
 ) {
     var activeTab by remember { mutableStateOf(AdminTab.KYC) }
@@ -162,6 +196,7 @@ fun AdminDashboardScreen(
     var selectedRatingDriver by remember { mutableStateOf<DriverRatingsSummary?>(null) }
     var kycFilter by remember { mutableStateOf("all") }
     var fleetFilter by remember { mutableStateOf("all") }
+    var devicesFilter by remember { mutableStateOf("locked") }
     var goalsDateRange by remember { mutableStateOf("today") }
     var audioStatusFilter by remember { mutableStateOf("all") }
     var audioDateFilter by remember { mutableStateOf("all") }
@@ -183,18 +218,26 @@ fun AdminDashboardScreen(
     val pendingCount = applications.count { it.status == "pending_review" } + vehicleRequests.size
     val activatedCount = applications.count { it.status == "approved" }
     val onlineCount = fleetDrivers.count { isDriverOnlineNow(it, nowMillis) }
-    val supportsSearch = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
-    val supportsFilters = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.GOALS, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
+    val lockedDevicesCount = users.count { !it.boundDeviceId.isNullOrBlank() }
+    val supportsSearch = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.DEVICES, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
+    val supportsFilters = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.DEVICES, AdminTab.GOALS, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
 
     val colors = ShuttleTheme.colors
 
+    val lowRatingsCount = rideRatings.count { it.stars <= 2 }
+    val pendingKycCount = applications.count { it.status == "pending_review" }
+    val reduceMotion = rememberReduceMotion()
+
     val overviewHeader: @Composable () -> Unit = {
-        Column(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             if (applicationsError != null) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = colors.errorSoft,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.25f))
                 ) {
                     Text(
@@ -204,29 +247,105 @@ fun AdminDashboardScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
-                Spacer(modifier = Modifier.height(10.dp))
             }
 
             AdminEditorialBanner(
                 pendingCount = pendingCount,
-                onlineCount = onlineCount
+                onlineCount = onlineCount,
+                approvedCount = activatedCount
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // Modern 2x2 Bento KPI Card Grid with animated counters & quick-jump navigation
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AdminBentoKpiCard(
+                        label = "طلبات معلقة",
+                        subtitle = if (vehicleRequests.isNotEmpty()) "${vehicleRequests.size} عربية • $pendingKycCount سائق" else "جاهزة للمراجعة",
+                        value = pendingCount,
+                        accent = colors.warningAccent,
+                        icon = Icons.Outlined.Badge,
+                        showLiveDot = pendingCount > 0,
+                        isSelected = activeTab == AdminTab.KYC,
+                        index = 0,
+                        onClick = { activeTab = if (pendingKycCount == 0 && vehicleRequests.isNotEmpty()) AdminTab.VEHICLES else AdminTab.KYC },
+                        modifier = Modifier.weight(1f)
+                    )
+                    AdminBentoKpiCard(
+                        label = "سائقون معتمدون",
+                        subtitle = "إجمالي النشطين",
+                        value = activatedCount,
+                        accent = colors.accentBlue,
+                        icon = Icons.Outlined.AdminPanelSettings,
+                        showLiveDot = false,
+                        isSelected = activeTab == AdminTab.KYC && kycFilter == "approved",
+                        index = 1,
+                        onClick = {
+                            kycFilter = "approved"
+                            activeTab = AdminTab.KYC
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    AdminBentoKpiCard(
+                        label = "متصلون الآن",
+                        subtitle = if (onlineCount > 0) "في الخدمة المباشرة" else "لا يوجد كابتن متصل",
+                        value = onlineCount,
+                        accent = colors.successAccent,
+                        icon = Icons.Outlined.DirectionsCar,
+                        showLiveDot = onlineCount > 0,
+                        isSelected = activeTab == AdminTab.FLEET,
+                        index = 2,
+                        onClick = { activeTab = AdminTab.FLEET },
+                        modifier = Modifier.weight(1f)
+                    )
+                    AdminBentoKpiCard(
+                        label = "تسجيلات الأمان",
+                        subtitle = if (lowRatingsCount > 0) "$lowRatingsCount تقييم منخفض" else "مراقبة الجودة",
+                        value = safetyRecordings.size,
+                        accent = ActionBlue,
+                        icon = Icons.Outlined.GraphicEq,
+                        showLiveDot = false,
+                        isSelected = activeTab == AdminTab.AUDIO,
+                        index = 3,
+                        onClick = { activeTab = AdminTab.AUDIO },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
 
+            // Quick Section Card Strip for one-tap tab switching
             Row(
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
             ) {
-                AdminKpiPill("طلبات معلقة", pendingCount.toString(), colors.warningAccent, Icons.Outlined.Badge, Modifier.width(136.dp))
-                AdminKpiPill("سائقون معتمدون", activatedCount.toString(), colors.accentBlue, Icons.Outlined.AdminPanelSettings, Modifier.width(146.dp))
-                AdminKpiPill("متصلون الآن", onlineCount.toString(), colors.successAccent, Icons.Outlined.DirectionsCar, Modifier.width(136.dp))
-                AdminKpiPill("تسجيلات الأمان", safetyRecordings.size.toString(), colors.accentBlue, Icons.Outlined.GraphicEq, Modifier.width(142.dp))
+                AdminTab.entries.forEach { tab ->
+                    val badgeCount = when (tab) {
+                        AdminTab.KYC -> pendingKycCount
+                        AdminTab.VEHICLES -> vehicleRequests.size
+                        AdminTab.FLEET -> onlineCount
+                        AdminTab.DEVICES -> lockedDevicesCount
+                        AdminTab.AUDIO -> safetyRecordings.size
+                        AdminTab.RATINGS -> if (lowRatingsCount > 0) lowRatingsCount else rideRatings.size
+                        else -> 0
+                    }
+                    AdminQuickTabCard(
+                        tab = tab,
+                        selected = activeTab == tab,
+                        badgeCount = badgeCount,
+                        isAlertBadge = tab == AdminTab.RATINGS && lowRatingsCount > 0,
+                        onClick = { activeTab = tab }
+                    )
+                }
             }
-
-            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 
@@ -302,6 +421,7 @@ fun AdminDashboardScreen(
                                 AdminTab.KYC -> applications.count { it.status == "pending_review" }
                                 AdminTab.VEHICLES -> vehicleRequests.size
                                 AdminTab.FLEET -> onlineCount
+                                AdminTab.DEVICES -> lockedDevicesCount
                                 AdminTab.AUDIO -> safetyRecordings.size
                                 AdminTab.RATINGS -> if (lowRatingsCount > 0) lowRatingsCount else rideRatings.size
                                 else -> 0
@@ -546,6 +666,7 @@ fun AdminDashboardScreen(
                                 val placeholderText = when (activeTab) {
                                     AdminTab.KYC -> "ابحث بالاسم أو الهاتف أو الرقم القومي"
                                     AdminTab.FLEET -> "ابحث باسم السائق أو رقم السيارة أو اللوحة"
+                                    AdminTab.DEVICES -> "ابحث بالاسم، البريد الإلكتروني، الهاتف، أو اسم الجهاز"
                                     AdminTab.AUDIO -> "ابحث بالسائق، الراكب، العمارة (NC 5B)، أو المسار"
                                     AdminTab.RATINGS -> "ابحث باسم السائق، الراكب، أو سبب التقييم"
                                     AdminTab.TARIFFS -> "ابحث عن بوابة أو منطقة"
@@ -631,6 +752,27 @@ fun AdminDashboardScreen(
                                                         onClick = { fleetFilter = key }
                                                     )
                                                 }
+                                        }
+                                    }
+
+                                    AdminTab.DEVICES -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf(
+                                                "locked" to "مربوطة بجهاز ($lockedDevicesCount)",
+                                                "email" to "بريد إلكتروني (${users.count { !it.email.isNullOrBlank() }})",
+                                                "all" to "الكل (${users.size})"
+                                            ).forEach { (key, label) ->
+                                                AdminStickyFilterChip(
+                                                    label = label,
+                                                    selected = devicesFilter == key,
+                                                    onClick = { devicesFilter = key }
+                                                )
+                                            }
                                         }
                                     }
 
@@ -738,6 +880,20 @@ fun AdminDashboardScreen(
 
                 AnimatedContent(
                     targetState = activeTab,
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                        } else {
+                            val forward = targetState.ordinal >= initialState.ordinal
+                            val slideOffset = if (forward) 36 else -36
+                            (fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+                                slideInHorizontally(
+                                    animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+                                ) { slideOffset }) togetherWith
+                                (fadeOut(tween(180)) +
+                                    slideOutHorizontally(tween(180)) { -slideOffset / 2 })
+                        }
+                    },
                     label = "admin_tab_content",
                     modifier = Modifier
                         .weight(1f)
@@ -764,10 +920,22 @@ fun AdminDashboardScreen(
                         AdminTab.FLEET -> AdminFleetTab(
                             fleetDrivers = fleetDrivers,
                             applications = applications,
+                            users = users,
+                            isMutating = isMutating,
                             nowMillis = nowMillis,
                             searchQuery = searchQuery,
                             fleetFilter = fleetFilter,
-                            headerContent = overviewHeader
+                            headerContent = overviewHeader,
+                            onUnlockUserDevice = onUnlockUserDevice
+                        )
+
+                        AdminTab.DEVICES -> AdminDevicesTab(
+                            users = users,
+                            isMutating = isMutating,
+                            searchQuery = searchQuery,
+                            filterMode = devicesFilter,
+                            headerContent = overviewHeader,
+                            onUnlockUserDevice = onUnlockUserDevice
                         )
 
                         AdminTab.GOALS -> AdminDriverGoalsTab(
@@ -790,6 +958,8 @@ fun AdminDashboardScreen(
                             searchQuery = searchQuery,
                             statusFilter = audioStatusFilter,
                             dateFilter = audioDateFilter,
+                            isMutating = isMutating,
+                            onDeleteAllRecordings = onDeleteAllSafetyRecordings,
                             headerContent = overviewHeader,
                             onSelectDriver = { selectedAudioDriver = it }
                         )
@@ -801,7 +971,8 @@ fun AdminDashboardScreen(
                             searchQuery = searchQuery,
                             ratingFilter = ratingsFilter,
                             headerContent = overviewHeader,
-                            onSelectDriver = { selectedRatingDriver = it }
+                            onSelectDriver = { selectedRatingDriver = it },
+                            onRetry = onRetryRatings
                         )
 
                         AdminTab.TARIFFS -> AdminTariffsTab(
@@ -846,15 +1017,19 @@ fun AdminDashboardScreen(
 @Composable
 private fun AdminEditorialBanner(
     pendingCount: Int,
-    onlineCount: Int
+    onlineCount: Int,
+    approvedCount: Int
 ) {
     val reduceMotion = rememberReduceMotion()
     val alphaAnim = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    val scaleAnim = remember { Animatable(if (reduceMotion) 1f else 0.96f) }
     LaunchedEffect(reduceMotion) {
         if (reduceMotion) {
             alphaAnim.snapTo(1f)
+            scaleAnim.snapTo(1f)
         } else {
-            alphaAnim.animateTo(1f, animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing))
+            alphaAnim.animateTo(1f, animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing))
+            scaleAnim.animateTo(1f, animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow))
         }
     }
     val livePulse = if (reduceMotion || onlineCount == 0) {
@@ -863,7 +1038,7 @@ private fun AdminEditorialBanner(
         val inf = rememberInfiniteTransition(label = "admin_live_pulse")
         val p by inf.animateFloat(
             initialValue = 0.8f,
-            targetValue = 1.22f,
+            targetValue = 1.28f,
             animationSpec = infiniteRepeatable(
                 animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
@@ -874,56 +1049,327 @@ private fun AdminEditorialBanner(
     }
 
     val colors = ShuttleTheme.colors
+    val bannerStart = if (colors.isDark) Color(0xFF102A6E) else Color(0xFF2563FF)
+    val bannerEnd = if (colors.isDark) Color(0xFF0A163D) else Color(0xFF0B1B4D)
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = colors.cardSurface,
-        border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.8f)),
-        shadowElevation = 2.dp,
+        shape = RoundedCornerShape(24.dp),
+        color = bannerStart,
+        border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.16f)),
+        shadowElevation = 4.dp,
         modifier = Modifier
             .fillMaxWidth()
+            .scale(scaleAnim.value)
             .alpha(alphaAnim.value)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.linearGradient(listOf(bannerStart, bannerEnd)))
+                .drawBehind {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color.White.copy(alpha = 0.16f), Color.Transparent),
+                            center = Offset(size.width * 0.12f, size.height * 0.15f),
+                            radius = size.maxDimension * 0.55f
+                        ),
+                        center = Offset(size.width * 0.12f, size.height * 0.15f),
+                        radius = size.maxDimension * 0.55f
+                    )
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF60A5FA).copy(alpha = 0.22f), Color.Transparent),
+                            center = Offset(size.width * 0.9f, size.height * 0.85f),
+                            radius = size.maxDimension * 0.5f
+                        ),
+                        center = Offset(size.width * 0.9f, size.height * 0.85f),
+                        radius = size.maxDimension * 0.5f
+                    )
+                }
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = PureWhite.copy(alpha = 0.16f)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .scale(livePulse)
+                                    .clip(CircleShape)
+                                    .background(if (onlineCount > 0) Color(0xFF4ADE80) else Color(0xFF93C5FD))
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (onlineCount > 0) "مباشر • $onlineCount كابتن متصل" else "مركز العمليات نشط",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = PureWhite
+                            )
+                        }
+                    }
+                    Text(
+                        text = "مركز عمليات الفيومي ترانسبورت",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = PureWhite
+                    )
+                    Text(
+                        text = if (pendingCount > 0) {
+                            "$pendingCount طلب بانتظار المراجعة • $approvedCount سائق معتمد"
+                        } else {
+                            "كل الطلبات مراجعة • $approvedCount سائق معتمد على الشبكة"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = PureWhite.copy(alpha = 0.86f)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = PureWhite.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, PureWhite.copy(alpha = 0.18f))
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ill_driver_welcome),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 66.dp)
+                            .padding(6.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminStaggeredCard(
+    index: Int,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val reduceMotion = rememberReduceMotion()
+    var visible by remember { mutableStateOf(reduceMotion) }
+    LaunchedEffect(reduceMotion, index) {
+        if (reduceMotion) {
+            visible = true
+        } else {
+            delay((index.coerceAtMost(8) * 35L))
+            visible = true
+        }
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(240, easing = FastOutSlowInEasing)) +
+            slideInVertically(
+                animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+            ) { 20 },
+        modifier = modifier
+    ) {
+        content()
+    }
+}
+
+@Composable
+private fun AdminBentoKpiCard(
+    label: String,
+    subtitle: String,
+    value: Int,
+    accent: Color,
+    icon: ImageVector,
+    showLiveDot: Boolean,
+    isSelected: Boolean,
+    index: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = ShuttleTheme.colors
+    val reduceMotion = rememberReduceMotion()
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) accent else accent.copy(alpha = 0.22f),
+        animationSpec = tween(220),
+        label = "kpi_border"
+    )
+    val pulse = if (reduceMotion || !showLiveDot) 1f else {
+        val inf = rememberInfiniteTransition(label = "kpi_dot_$index")
+        val p by inf.animateFloat(
+            initialValue = 0.85f,
+            targetValue = 1.25f,
+            animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Reverse),
+            label = "kpi_pulse_$index"
+        )
+        p
+    }
+    AdminStaggeredCard(index = index, modifier = modifier) {
+        Surface(
+            onClick = onClick,
+            shape = RoundedCornerShape(20.dp),
+            color = colors.cardSurface,
+            border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, borderColor),
+            shadowElevation = if (isSelected) 4.dp else 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
+                                colors.cardSurface
+                            )
+                        )
+                    )
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(accent.copy(alpha = 0.15f))
+                        ) {
+                            Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(19.dp))
+                        }
+                        if (showLiveDot) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .scale(pulse)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                    }
+                    AnimatedContent(
+                        targetState = value,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(tween(0)) togetherWith fadeOut(tween(0))
+                            } else {
+                                (fadeIn(tween(220)) + slideInVertically { it / 2 }) togetherWith
+                                    fadeOut(tween(150))
+                            }
+                        },
+                        label = "kpi_count_$index"
+                    ) { count ->
+                        Text(
+                            text = count.toString(),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = colors.headingInk
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = colors.headingInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminQuickTabCard(
+    tab: AdminTab,
+    selected: Boolean,
+    badgeCount: Int,
+    isAlertBadge: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) colors.accentBlue else colors.cardSurface,
+        animationSpec = tween(220),
+        label = "quick_tab_bg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (selected) PureWhite else colors.headingInk,
+        animationSpec = tween(220),
+        label = "quick_tab_fg"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (selected) 1.03f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "quick_tab_scale"
+    )
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, if (selected) colors.accentBlue else colors.borderLight),
+        shadowElevation = if (selected) 3.dp else 0.dp,
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .scale(scale)
+            .testTag("admin_quick_tab_${tab.name.lowercase(Locale.ROOT)}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Brush.horizontalGradient(listOf(colors.appBackground, colors.blueTintSoft)))
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .scale(livePulse)
-                            .clip(CircleShape)
-                            .background(if (onlineCount > 0) colors.successAccent else ActionBlue)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                imageVector = tab.icon,
+                contentDescription = tab.label,
+                tint = if (selected) PureWhite else colors.accentBlue,
+                modifier = Modifier.size(17.dp)
+            )
+            Text(
+                text = tab.label,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = contentColor,
+                maxLines = 1
+            )
+            if (badgeCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = when {
+                        selected -> PureWhite.copy(alpha = 0.24f)
+                        isAlertBadge -> colors.errorSoft
+                        else -> colors.blueTint
+                    }
+                ) {
                     Text(
-                        text = "مركز عمليات الفيومي ترانسبورت",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = colors.headingInk
+                        text = badgeCount.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = when {
+                            selected -> PureWhite
+                            isAlertBadge -> colors.errorAccent
+                            else -> colors.accentBlue
+                        },
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                     )
                 }
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = if (pendingCount > 0) {
-                        "يوجد $pendingCount طلب انضمام بانتظار المراجعة، و$onlineCount كابتن متصل الآن."
-                    } else {
-                        "جميع الطلبات مراجعة، و$onlineCount كابتن متصل على الشبكة."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
-                )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Image(
-                painter = painterResource(id = R.drawable.ill_driver_welcome),
-                contentDescription = null,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.size(width = 96.dp, height = 62.dp)
-            )
         }
     }
 }
@@ -956,43 +1402,6 @@ private fun AdminEmptyStateCard(message: String) {
                 textAlign = TextAlign.Center
             )
         }
-    }
-}
-
-@Composable
-private fun AdminKpiPill(
-    label: String,
-    value: String,
-    accent: Color,
-    icon: ImageVector,
-    modifier: Modifier = Modifier
-) {
-    val colors = ShuttleTheme.colors
-    ShuttleCard(
-        containerColor = colors.cardSurface,
-        borderColor = colors.blueBorder.copy(alpha = 0.65f),
-        cornerRadius = 16.dp,
-        padding = 11.dp,
-        modifier = modifier
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(accent.copy(alpha = 0.14f))
-            ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
-            }
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(value, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = accent)
     }
 }
 
@@ -1156,119 +1565,365 @@ private fun AdminDriverApplicationCard(
         .joinToString(" ")
         .ifBlank { "متقدم بدون اسم" }
 
+    val initials = fullName.trim().split(Regex("\\s+"))
+        .take(2)
+        .mapNotNull { it.firstOrNull()?.toString() }
+        .joinToString("")
+        .ifBlank { "س" }
+
     val (badgeText, badgeBg, badgeFg) = when (app.status) {
         "approved" -> Triple("معتمد", colors.successSoft, colors.successAccent)
         "rejected" -> Triple("مرفوض", colors.errorSoft, colors.errorAccent)
         else -> Triple("قيد المراجعة", colors.blueTint, colors.accentBlue)
     }
 
-    ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 18.dp, padding = 14.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "kyc_chevron"
+    )
+    val activationMillis = remember(app.status, app.approvedAt, app.updatedAt, app.createdAt) {
+        if (app.status == "approved") {
+            app.approvedAt.takeIf { it > 0L }
+                ?: app.updatedAt?.toDate()?.time
+                ?: app.createdAt?.toDate()?.time
+        } else null
+    }
+
+    ShuttleCard(
+        containerColor = colors.cardSurface,
+        borderColor = when (app.status) {
+            "pending_review" -> colors.blueBorder
+            "rejected" -> colors.errorAccent.copy(alpha = 0.28f)
+            else -> colors.borderLight
+        },
+        cornerRadius = 22.dp,
+        padding = 16.dp,
+        modifier = Modifier.animateContentSize(animationSpec = spring(stiffness = Spring.StiffnessMediumLow))
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            // Top Identity Row: Photo/Avatar + Full Name + Car Pill + Status Badge
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(fullName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
-                Surface(shape = RoundedCornerShape(10.dp), color = badgeBg) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = badgeFg,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Text("الهاتف: ${app.phoneNumber} • الرقم القومي: ${app.nationalId}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-            if (app.status == "approved") {
-                val activationMillis = app.approvedAt.takeIf { it > 0L }
-                    ?: app.updatedAt?.toDate()?.time
-                    ?: app.createdAt?.toDate()?.time
-                if (activationMillis != null) {
-                    Text("تاريخ التفعيل: ${formatAdminDate(activationMillis)}", style = MaterialTheme.typography.bodySmall, color = colors.successAccent)
-                }
-            }
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "إخفاء التفاصيل والمستندات" else "التفاصيل والمستندات")
-            }
-
-            if (expanded) {
-                Text("تاريخ الميلاد: ${app.birthDate} • نوع السيارة: ${app.vehicleType}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                Text(
-                    "السيارة: ${app.vehicleModel} • اللون: ${app.vehicleColor} • لوحة: ${app.plateNumber} • رقم الشاتل: ${app.fleetNumber.ifBlank { "—" }}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textPrimary
-                )
-
-            if (!app.rejectionReason.isNullOrBlank()) {
-                Text("سبب الرفض: ${app.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = colors.errorAccent)
-            }
-
-            // Document Thumbnails
-            val docs = listOfNotNull(
-                app.profilePhotoUrl?.let { "صورة السائق" to it },
-                app.idFrontUrl?.let { "البطاقة أمام" to it },
-                app.idBackUrl?.let { "البطاقة خلف" to it },
-                app.licenseUrl?.let { "الرخصة" to it },
-                app.criminalRecordUrl?.let { "الفيش" to it }
-            )
-            if (docs.isNotEmpty()) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    docs.forEach { (label, url) ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                Surface(
+                    shape = CircleShape,
+                    color = colors.blueTintSoft,
+                    border = BorderStroke(1.5.dp, badgeFg.copy(alpha = 0.35f)),
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    if (!app.profilePhotoUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = app.profilePhotoUrl,
+                            contentDescription = "صورة السائق $fullName",
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .weight(1f)
-                                .clickable { onPreviewDoc(label, url) }
-                        ) {
-                            AsyncImage(
-                                model = url,
-                                contentDescription = label,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(54.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.subtleSurface)
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                                .clickable { onPreviewDoc("صورة السائق", app.profilePhotoUrl) }
+                        )
+                    } else {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                            Text(
+                                text = initials,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = colors.headingInk
                             )
-                            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    }
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = fullName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.headingInk,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val carQuickSummary = listOfNotNull(
+                        app.vehicleModel.takeIf { it.isNotBlank() },
+                        app.plateNumber.takeIf { it.isNotBlank() }?.let { "لوحة $it" },
+                        app.fleetNumber.takeIf { it.isNotBlank() }?.let { "شاتل $it" }
+                    ).joinToString(" • ")
+                    if (carQuickSummary.isNotBlank()) {
+                        Text(
+                            text = carQuickSummary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = badgeBg,
+                    border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(badgeFg)
+                        )
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeFg
+                        )
                     }
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = colorInput,
-                    onValueChange = { colorInput = it },
-                    label = { Text("لون العربية") },
-                    singleLine = true,
+            // Structured Quick Info Tiles: Phone & National ID
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                DriverKycInfoTile(
+                    icon = Icons.Outlined.Phone,
+                    label = "رقم الهاتف",
+                    value = app.phoneNumber.ifBlank { "غير مسجل" },
                     modifier = Modifier.weight(1f)
                 )
-                OutlinedTextField(
-                    value = fleetInput,
-                    onValueChange = { fleetInput = it },
-                    label = { Text("رقم الشاتل") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
+                DriverKycInfoTile(
+                    icon = Icons.Outlined.Badge,
+                    label = "الرقم القومي",
+                    value = app.nationalId.ifBlank { "—" },
+                    modifier = Modifier.weight(1.15f)
                 )
-            }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            if (activationMillis != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.successSoft,
+                    border = BorderStroke(1.dp, colors.successAccent.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = colors.successAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "تاريخ التفعيل: ${formatAdminDate(activationMillis)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.successAccent
+                        )
+                    }
+                }
+            }
+
+            // Accessible Toggle Strip for Full Specs & Documents
+            Surface(
+                onClick = { expanded = !expanded },
+                shape = RoundedCornerShape(14.dp),
+                color = if (expanded) colors.blueTintSoft else colors.subtleSurface,
+                border = BorderStroke(1.dp, if (expanded) colors.blueBorder else colors.borderLight),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = if (expanded) "إخفاء التفاصيل والمستندات" else "عرض التفاصيل والمستندات",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = colors.accentBlue
+                    )
+                    Icon(
+                        imageVector = Icons.Outlined.ExpandMore,
+                        contentDescription = if (expanded) "إغلاق التفاصيل" else "فتح التفاصيل",
+                        tint = colors.accentBlue,
+                        modifier = Modifier
+                            .size(20.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(200)),
+                exit = shrinkVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeOut(tween(150))
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.subtleSurface,
+                        border = BorderStroke(1.dp, colors.borderLight),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.padding(12.dp)
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                DriverKycDetailPair(
+                                    label = "تاريخ الميلاد",
+                                    value = app.birthDate.ifBlank { "—" },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DriverKycDetailPair(
+                                    label = "نوع السيارة",
+                                    value = app.vehicleType.ifBlank { "—" },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            HorizontalDivider(color = colors.borderLight.copy(alpha = 0.7f))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                DriverKycDetailPair(
+                                    label = "الموديل واللون",
+                                    value = listOfNotNull(
+                                        app.vehicleModel.takeIf { it.isNotBlank() },
+                                        app.vehicleColor.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ").ifBlank { "—" },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DriverKycDetailPair(
+                                    label = "اللوحة والشاتل",
+                                    value = "${app.plateNumber.ifBlank { "—" }} • ${app.fleetNumber.ifBlank { "—" }}",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!app.rejectionReason.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.errorSoft,
+                            border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.3f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "سبب الرفض: ${app.rejectionReason}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.errorAccent,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
+
+                    // Document Thumbnails
+                    val docs = listOfNotNull(
+                        app.profilePhotoUrl?.let { "صورة السائق" to it },
+                        app.idFrontUrl?.let { "البطاقة أمام" to it },
+                        app.idBackUrl?.let { "البطاقة خلف" to it },
+                        app.licenseUrl?.let { "الرخصة" to it },
+                        app.criminalRecordUrl?.let { "الفيش" to it }
+                    )
+                    if (docs.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "المستندات المرفقة (اضغط للتكبير)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.headingInk
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                            ) {
+                                docs.forEach { (label, url) ->
+                                    Surface(
+                                        onClick = { onPreviewDoc(label, url) },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.subtleSurface,
+                                        border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.7f))
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier.padding(6.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = url,
+                                                contentDescription = label,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(62.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(colors.cardSurface)
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.headingInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedTextField(
+                            value = colorInput,
+                            onValueChange = { colorInput = it },
+                            label = { Text("لون العربية") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = fleetInput,
+                            onValueChange = { fleetInput = it },
+                            label = { Text("رقم الشاتل") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                 if (app.status != "approved") {
                     ShuttleSecondaryButton(
                         text = "رفض الطلب",
                         onClick = onReject,
                         enabled = !isMutating,
-                        modifier = Modifier.weight(0.8f)
+                        modifier = Modifier.weight(0.85f)
                     )
                 }
                 ShuttlePrimaryButton(
                     text = if (app.status == "approved") "تحديث البيانات" else "موافقة وتفعيل",
                     onClick = { onApprove(colorInput, fleetInput) },
                     enabled = !isMutating,
-                    modifier = Modifier.weight(if (app.status == "approved") 1f else 1.4f)
+                    modifier = Modifier.weight(if (app.status == "approved") 1f else 1.35f)
                 )
             }
         }
@@ -1276,16 +1931,95 @@ private fun AdminDriverApplicationCard(
 }
 
 @Composable
+private fun DriverKycInfoTile(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = ShuttleTheme.colors
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = colors.subtleSurface,
+        border = BorderStroke(1.dp, colors.borderLight),
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.blueTintSoft)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.accentBlue,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textSecondary,
+                    maxLines = 1
+                )
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.headingInk,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DriverKycDetailPair(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = ShuttleTheme.colors
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = modifier) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.textSecondary
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.headingInk,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun AdminFleetTab(
     fleetDrivers: List<ShuttleDriver>,
     applications: List<DriverApplication>,
+    users: List<ResidentProfile>,
+    isMutating: Boolean,
     nowMillis: Long,
     searchQuery: String,
     fleetFilter: String,
-    headerContent: @Composable () -> Unit
+    headerContent: @Composable () -> Unit,
+    onUnlockUserDevice: (ResidentProfile) -> Unit
 ) {
     val colors = ShuttleTheme.colors
     val applicationsByUid = applications.associateBy { it.userId.ifBlank { it.id } }
+    val usersByUid = users.associateBy { it.userId.ifBlank { it.id } }
     Column(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier
@@ -1306,49 +2040,160 @@ private fun AdminFleetTab(
                     "offline" -> !online
                     else -> true
                 }
-                val searchable = "${driver.fullName} ${driver.carNumber} ${driver.plateNumber} ${driver.phoneNumber}"
+                val driverUid = driver.userId.ifBlank { driver.id }
+                val linkedEmail = driver.email.orEmpty().ifBlank { usersByUid[driverUid]?.email.orEmpty() }
+                val searchable = "${driver.fullName} ${driver.carNumber} ${driver.plateNumber} ${driver.phoneNumber} $linkedEmail"
                 matchesFilter && (query.isBlank() || searchable.contains(query, ignoreCase = true))
             }
             if (visibleDrivers.isEmpty()) {
                 AdminEmptyStateCard("لا توجد نتائج مطابقة للبحث أو التصنيف المحدد.")
             }
-            visibleDrivers.forEach { driver ->
-                val application = applicationsByUid[driver.userId.ifBlank { driver.id }]
-                val activationMillis = driver.approvedAt.takeIf { it > 0L }
-                    ?: application?.approvedAt?.takeIf { it > 0L }
-                    ?: application?.updatedAt?.toDate()?.time
-                val freshOnline = isDriverOnlineNow(driver, nowMillis)
-                val (statusLabel, statusColor) = when {
-                    !freshOnline -> "غير متصل" to colors.textSecondary
-                    driver.status == "busy" -> "في رحلة" to colors.accentBlue
-                    else -> "متاح" to colors.successAccent
-                }
-                val gateLabel = when (driver.currentGateId) {
-                    "gate_2" -> "طابور بوابة 2"
-                    "gate_3" -> "طابور بوابة 3"
-                    else -> "تجوال حر"
-                }
-                ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 16.dp, padding = 14.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${driver.fullName} • عربية ${driver.carNumber}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
-                            Text("لوحة: ${driver.plateNumber} • ${driver.vehicleColor.ifBlank { driver.vehicleModel }}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                            Text("$gateLabel • الركاب: ${driver.onboardPassengerCount}/4", style = MaterialTheme.typography.bodySmall, color = colors.accentBlue)
-                            if (activationMillis != null) {
-                                Text("تاريخ التفعيل: ${formatAdminDate(activationMillis)}", style = MaterialTheme.typography.bodySmall, color = colors.successAccent)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val columns = if (maxWidth >= 560.dp) 2 else 1
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    visibleDrivers.chunked(columns).forEachIndexed { rowIdx, rowDrivers ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            rowDrivers.forEachIndexed { colIdx, driver ->
+                                val itemIdx = rowIdx * columns + colIdx
+                                val driverUid = driver.userId.ifBlank { driver.id }
+                                val application = applicationsByUid[driverUid]
+                                val linkedUser = usersByUid[driverUid]
+                                val driverEmail = driver.email?.takeIf { it.isNotBlank() }
+                                    ?: linkedUser?.email?.takeIf { it.isNotBlank() }
+                                    ?: application?.email?.takeIf { it.isNotBlank() }
+                                val activationMillis = driver.approvedAt.takeIf { it > 0L }
+                                    ?: application?.approvedAt?.takeIf { it > 0L }
+                                    ?: application?.updatedAt?.toDate()?.time
+                                val freshOnline = isDriverOnlineNow(driver, nowMillis)
+                                val (statusLabel, statusColor) = when {
+                                    !freshOnline -> "غير متصل" to colors.textSecondary
+                                    driver.status == "busy" -> "في رحلة" to colors.accentBlue
+                                    else -> "متاح" to colors.successAccent
+                                }
+                                val gateLabel = when (driver.currentGateId) {
+                                    "gate_2" -> "طابور بوابة 2"
+                                    "gate_3" -> "طابور بوابة 3"
+                                    else -> "تجوال حر"
+                                }
+                                AdminStaggeredCard(
+                                    index = itemIdx,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    ShuttleCard(
+                                        containerColor = colors.cardSurface,
+                                        borderColor = if (freshOnline) statusColor.copy(alpha = 0.35f) else colors.borderLight,
+                                        cornerRadius = 18.dp,
+                                        padding = 14.dp
+                                    ) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(
+                                                        "${driver.fullName} • عربية ${driver.carNumber}",
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = colors.headingInk
+                                                    )
+                                                    Text(
+                                                        "لوحة: ${driver.plateNumber} • ${driver.vehicleColor.ifBlank { driver.vehicleModel }}",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.textSecondary
+                                                    )
+                                                    if (!driverEmail.isNullOrBlank()) {
+                                                        Text(
+                                                            "البريد: $driverEmail",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = colors.accentBlue
+                                                        )
+                                                    }
+                                                    if (driver.phoneNumber.isNotBlank()) {
+                                                        Text(
+                                                            "الهاتف: ${driver.phoneNumber}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = colors.textSecondary
+                                                        )
+                                                    }
+                                                    Text(
+                                                        "$gateLabel • الركاب: ${driver.onboardPassengerCount}/4",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = colors.accentBlue
+                                                    )
+                                                    if (activationMillis != null) {
+                                                        Text(
+                                                            "تاريخ التفعيل: ${formatAdminDate(activationMillis)}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = colors.successAccent
+                                                        )
+                                                    }
+                                                    val latestLoc = maxOf(driver.updatedAt, driver.locationUpdatedAt)
+                                                    if (latestLoc > 0L) {
+                                                        Text(
+                                                            "آخر تحديث للموقع: ${formatAdminDate(latestLoc)}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = colors.textSecondary
+                                                        )
+                                                    }
+                                                }
+                                                Surface(
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = statusColor.copy(alpha = 0.12f)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                    ) {
+                                                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                                                        Spacer(modifier = Modifier.width(5.dp))
+                                                        Text(
+                                                            statusLabel,
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = statusColor
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (linkedUser != null && !linkedUser.boundDeviceId.isNullOrBlank()) {
+                                                OutlinedButton(
+                                                    onClick = { onUnlockUserDevice(linkedUser) },
+                                                    enabled = !isMutating,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    border = BorderStroke(1.dp, colors.warningAccent.copy(alpha = 0.45f)),
+                                                    colors = ButtonDefaults.outlinedButtonColors(
+                                                        containerColor = colors.warningSoft,
+                                                        contentColor = colors.warningAccent
+                                                    ),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("unlock_driver_device_${driverUid}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Outlined.LockOpen,
+                                                        contentDescription = "فك ارتباط الجهاز",
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text(
+                                                        text = "فك ارتباط الجهاز (${linkedUser.boundDeviceLabel ?: "جهاز مسجل"})",
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            if (driver.updatedAt > 0L) {
-                                Text("آخر تحديث للموقع: ${formatAdminDate(driver.updatedAt)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            if (rowDrivers.size < columns) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(statusColor))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(statusLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = statusColor)
                         }
                     }
                 }
@@ -1358,10 +2203,140 @@ private fun AdminFleetTab(
     }
 }
 
-private fun isDriverOnlineNow(driver: ShuttleDriver, nowMillis: Long): Boolean =
-    driver.status in setOf("available", "busy") &&
-        driver.updatedAt > 0L &&
-        nowMillis - driver.updatedAt in 0..60_000L
+@Composable
+private fun AdminDevicesTab(
+    users: List<ResidentProfile>,
+    isMutating: Boolean,
+    searchQuery: String,
+    filterMode: String,
+    headerContent: @Composable () -> Unit,
+    onUnlockUserDevice: (ResidentProfile) -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    val query = searchQuery.trim()
+    val filteredUsers = users.filter { user ->
+        val matchesMode = when (filterMode) {
+            "locked" -> !user.boundDeviceId.isNullOrBlank()
+            "email" -> !user.email.isNullOrBlank()
+            else -> true
+        }
+        val searchable = listOfNotNull(
+            user.displayName,
+            user.email,
+            user.boundDeviceEmail,
+            user.phoneNumber,
+            user.boundDeviceLabel
+        ).joinToString(" ")
+        matchesMode && (query.isBlank() || searchable.contains(query, ignoreCase = true))
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        headerContent()
+        ShuttleCard(
+            containerColor = colors.blueTintSoft,
+            borderColor = colors.blueBorder,
+            cornerRadius = 18.dp,
+            padding = 14.dp
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "حماية الحسابات وقفل الأجهزة",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = colors.headingInk
+                )
+                Text(
+                    text = "كل بريد إلكتروني أو حساب يرتبط بأول جهاز يسجل الدخول منه، ولا يمكن فتحه من جهاز آخر إلا بعد فك الارتباط من هنا.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+        }
+        if (filteredUsers.isEmpty()) {
+            AdminEmptyStateCard("لا توجد حسابات مطابقة للبحث أو التصنيف الحالي.")
+        } else {
+            filteredUsers.forEachIndexed { idx, user ->
+                val isBound = !user.boundDeviceId.isNullOrBlank()
+                AdminStaggeredCard(index = idx) {
+                    ShuttleCard(
+                        containerColor = colors.cardSurface,
+                        borderColor = if (isBound) colors.blueBorder else colors.borderLight,
+                        cornerRadius = 18.dp,
+                        padding = 14.dp
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = user.displayName.ifBlank { "مستخدم بدون اسم" },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.headingInk
+                                    )
+                                    val emailLabel = user.email?.takeIf { it.isNotBlank() }
+                                        ?: user.boundDeviceEmail?.takeIf { it.isNotBlank() }
+                                    if (!emailLabel.isNullOrBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Icon(Icons.Outlined.Email, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(14.dp))
+                                            Text(emailLabel, style = MaterialTheme.typography.bodySmall, color = colors.accentBlue)
+                                        }
+                                    }
+                                    if (!user.phoneNumber.isNullOrBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Icon(Icons.Outlined.Phone, contentDescription = null, tint = colors.textSecondary, modifier = Modifier.size(14.dp))
+                                            Text(user.phoneNumber, style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (isBound) colors.blueTint else colors.subtleSurface
+                                ) {
+                                    Text(
+                                        text = if (isBound) "مربوط بجهاز" else "غير مقفل",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isBound) colors.accentBlue else colors.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            if (isBound) {
+                                Text(
+                                    text = "الجهاز: ${user.boundDeviceLabel.orEmpty().ifBlank { "جهاز غير مسمى" }}${user.boundAt?.let { " • " + formatAdminDate(it) } ?: ""}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textSecondary
+                                )
+                                ShuttleSecondaryButton(
+                                    text = "فك ارتباط الجهاز والسماح بجهاز جديد",
+                                    onClick = { onUnlockUserDevice(user) },
+                                    enabled = !isMutating,
+                                    leadingIcon = Icons.Outlined.LockOpen,
+                                    testTag = "admin_unlock_device_${user.userId}"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}
+
+private fun isDriverOnlineNow(driver: ShuttleDriver, nowMillis: Long): Boolean {
+    val latestTs = maxOf(driver.updatedAt, driver.locationUpdatedAt)
+    return driver.status in setOf("available", "busy") &&
+        latestTs > 0L &&
+        nowMillis - latestTs <= 180_000L
+}
 
 private val cairoTimeZone: TimeZone = TimeZone.getTimeZone("Africa/Cairo")
 
@@ -1584,51 +2559,71 @@ private fun AdminDriverGoalsTab(
                 if (fleetDrivers.isEmpty()) {
                     AdminEmptyStateCard("لا يوجد سائقون مسجلون لعرض تقارير الأهداف.")
                 } else {
-                    fleetDrivers.forEach { driver ->
-                        val ridesForDriver = filteredRides.filter { it.driverId == driver.id }
-                        val earnings = ridesForDriver.sumOf { it.fareEgp }.toInt()
-                        val ridesCount = ridesForDriver.size
-                        val target = goalSettings.targetEarningsEgp.coerceAtLeast(1)
-                        val progress = (earnings.toFloat() / target.toFloat()).coerceIn(0f, 1f)
-                        val pct = ((earnings * 100f) / target).toInt().coerceAtMost(999)
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val columns = if (maxWidth >= 560.dp) 2 else 1
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            fleetDrivers.chunked(columns).forEachIndexed { rowIdx, rowDrivers ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                    rowDrivers.forEachIndexed { colIdx, driver ->
+                                        val itemIdx = rowIdx * columns + colIdx
+                                        val ridesForDriver = filteredRides.filter { it.driverId == driver.id }
+                                        val earnings = ridesForDriver.sumOf { it.fareEgp }.toInt()
+                                        val ridesCount = ridesForDriver.size
+                                        val target = goalSettings.targetEarningsEgp.coerceAtLeast(1)
+                                        val progressTarget = (earnings.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+                                        val animatedProgress by animateFloatAsState(
+                                            targetValue = progressTarget,
+                                            animationSpec = tween(durationMillis = 480, easing = FastOutSlowInEasing),
+                                            label = "goal_progress_${driver.id}"
+                                        )
+                                        val pct = ((earnings * 100f) / target).toInt().coerceAtMost(999)
 
-                        ShuttleCard(
-                            containerColor = colors.cardSurface,
-                            borderColor = colors.blueBorder.copy(alpha = 0.6f),
-                            cornerRadius = 16.dp,
-                            padding = 14.dp,
-                            modifier = Modifier.clickable { selectedDriver = driver }
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("${driver.fullName} • عربية ${driver.carNumber}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
-                                    Text("$ridesCount رحلة مكتملة • $earnings / $target ج.م", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (pct >= 100) colors.successSoft else colors.blueTint
-                                ) {
-                                    Text(
-                                        text = "$pct%",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = if (pct >= 100) colors.successAccent else colors.accentBlue,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
+                                        AdminStaggeredCard(index = itemIdx, modifier = Modifier.weight(1f)) {
+                                            ShuttleCard(
+                                                containerColor = colors.cardSurface,
+                                                borderColor = if (pct >= 100) colors.successAccent.copy(alpha = 0.4f) else colors.blueBorder.copy(alpha = 0.6f),
+                                                cornerRadius = 18.dp,
+                                                padding = 14.dp,
+                                                modifier = Modifier.clickable { selectedDriver = driver }
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text("${driver.fullName} • عربية ${driver.carNumber}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                                                        Text("$ridesCount رحلة مكتملة • $earnings / $target ج.م", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                                    }
+                                                    Surface(
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        color = if (pct >= 100) colors.successSoft else colors.blueTint
+                                                    ) {
+                                                        Text(
+                                                            text = "$pct%",
+                                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                            color = if (pct >= 100) colors.successAccent else colors.accentBlue,
+                                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(8.dp))
+                                                LinearProgressIndicator(
+                                                    progress = { animatedProgress },
+                                                    color = if (pct >= 100) colors.successAccent else colors.accentBlue,
+                                                    trackColor = colors.blueBorder.copy(alpha = 0.35f),
+                                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))
+                                                )
+                                                Spacer(modifier = Modifier.height(6.dp))
+                                                Text("اضغط لعرض التفاصيل حسب اليوم والرحلات", style = MaterialTheme.typography.labelSmall, color = colors.accentBlue)
+                                            }
+                                        }
+                                    }
+                                    if (rowDrivers.size < columns) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
-                            Spacer(modifier = Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                color = if (pct >= 100) colors.successAccent else colors.accentBlue,
-                                trackColor = colors.blueBorder.copy(alpha = 0.35f),
-                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text("اضغط لعرض التفاصيل حسب اليوم والرحلات", style = MaterialTheme.typography.labelSmall, color = colors.accentBlue)
                         }
                     }
                 }
@@ -1716,50 +2711,73 @@ private fun AdminTariffsTab(
         if (filteredItems.isEmpty()) {
             AdminEmptyStateCard("لا توجد مسارات تطابق البحث.")
         }
-        filteredItems.forEach { item ->
-            val effectiveFare = tariffOverrides[item.number] ?: item.fareEgp
-            ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 16.dp, padding = 14.dp) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${item.number}. ${item.route}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Surface(shape = RoundedCornerShape(8.dp), color = if (item.isShared) colors.successSoft else colors.blueTint) {
-                                Text(item.rideType, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (item.isShared) colors.successAccent else colors.accentBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= 560.dp) 2 else 1
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                filteredItems.chunked(columns).forEachIndexed { rowIdx, rowItems ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        rowItems.forEachIndexed { colIdx, item ->
+                            val itemIdx = rowIdx * columns + colIdx
+                            val effectiveFare = tariffOverrides[item.number] ?: item.fareEgp
+                            AdminStaggeredCard(index = itemIdx, modifier = Modifier.weight(1f)) {
+                                ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 18.dp, padding = 14.dp) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${item.number}. ${item.route}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Surface(shape = RoundedCornerShape(8.dp), color = if (item.isShared) colors.successSoft else colors.blueTint) {
+                                                    Text(item.rideType, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (item.isShared) colors.successAccent else colors.accentBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                                }
+                                            }
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = colors.blueTintSoft
+                                            ) {
+                                                Column(
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                                ) {
+                                                    Text("$effectiveFare", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold), color = colors.accentBlue)
+                                                    Text("ج.م", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                                                }
+                                            }
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            Surface(
+                                                onClick = {
+                                                    editingItem = item
+                                                    fareInput = effectiveFare.toString()
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = colors.blueTintSoft,
+                                                border = BorderStroke(1.dp, colors.blueBorder),
+                                                modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                                    Icon(Icons.Outlined.Edit, contentDescription = "تعديل", tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(4.dp))
+                                                    Text("تعديل السعر", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                                                }
+                                            }
+                                            if (tariffOverrides[item.number]?.let { it != item.fareEgp } == true) {
+                                                Surface(
+                                                    onClick = { onUpdateTariff(item, item.fareEgp) },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    color = colors.subtleSurface,
+                                                    border = BorderStroke(1.dp, colors.borderLight),
+                                                    modifier = Modifier.weight(1f).minimumInteractiveComponentSize()
+                                                ) {
+                                                    Text("إرجاع الرسمي", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("$effectiveFare", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold), color = colors.accentBlue)
-                            Text("جنيه مصري", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Surface(
-                            onClick = {
-                                editingItem = item
-                                fareInput = effectiveFare.toString()
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.blueTintSoft,
-                            border = BorderStroke(1.dp, colors.blueBorder),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
-                                Icon(Icons.Outlined.Edit, contentDescription = "تعديل", tint = colors.accentBlue, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("تعديل السعر", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
-                            }
-                        }
-                        if (tariffOverrides[item.number]?.let { it != item.fareEgp } == true) {
-                            Surface(
-                                onClick = { onUpdateTariff(item, item.fareEgp) },
-                                shape = RoundedCornerShape(10.dp),
-                                color = colors.subtleSurface,
-                                border = BorderStroke(1.dp, colors.borderLight),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("إرجاع السعر الرسمي", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.textSecondary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp))
-                            }
+                        if (rowItems.size < columns) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

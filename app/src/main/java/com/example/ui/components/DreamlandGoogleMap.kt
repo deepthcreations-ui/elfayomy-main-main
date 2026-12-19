@@ -98,6 +98,7 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.MapStyleOptions
 import com.google.android.gms.maps.model.RoundCap
+import com.google.maps.android.compose.CameraMoveStartedReason
 import com.google.maps.android.compose.Circle
 import com.google.maps.android.compose.GoogleMap
 import com.google.maps.android.compose.MapProperties
@@ -300,6 +301,16 @@ fun DreamlandGoogleMap(
     var renderedCars by remember { mutableStateOf<List<RenderedFleetCar>>(emptyList()) }
     val renderedPositions = remember { mutableMapOf<String, LatLng>() }
     val renderedHeadings = remember { mutableMapOf<String, Double>() }
+    var followDriverCamera by remember(assignedDriverId, activeRideStatus) { mutableStateOf(true) }
+    var lastFollowedCamPos by remember(assignedDriverId, activeRideStatus) { mutableStateOf<LatLng?>(null) }
+
+    LaunchedEffect(cameraPositionState.isMoving, cameraPositionState.cameraMoveStartedReason) {
+        if (cameraPositionState.isMoving &&
+            cameraPositionState.cameraMoveStartedReason == CameraMoveStartedReason.GESTURE
+        ) {
+            followDriverCamera = false
+        }
+    }
 
     // Fetch real road routes with detailed step polylines, traffic segments & turn references
     LaunchedEffect(
@@ -312,6 +323,8 @@ fun DreamlandGoogleMap(
         activeRideStatus
     ) {
         val activeTracking = activeRideStatus in setOf(RideStatus.ASSIGNED, RideStatus.IN_PROGRESS)
+        var lastFetchedOrigin: LatLng? = null
+        var lastFetchElapsedMs = 0L
         while (true) {
             val routeCar = latestFleetCars.firstOrNull { it.driverId == assignedDriverId }
             val noLiveDriverRoute = activeTracking && routeCar == null
@@ -319,29 +332,45 @@ fun DreamlandGoogleMap(
             if (noLiveDriverRoute || arrived) {
                 routeOptions = emptyList()
                 selectedRouteIndex = 0
+                lastFetchedOrigin = null
             } else {
                 val routeToPickup = activeRideStatus == RideStatus.ASSIGNED
                 val originLat = if (activeTracking) routeCar!!.latitude else pickup.latitude
                 val originLng = if (activeTracking) routeCar!!.longitude else pickup.longitude
-                val destLat = if (routeToPickup) pickup.latitude else destination.latitude
-                val destLng = if (routeToPickup) pickup.longitude else destination.longitude
-                val fetched = withContext(Dispatchers.IO) {
-                    fetchAlternativeRoadRoutes(
-                        originLat = originLat,
-                        originLng = originLng,
-                        destLat = destLat,
-                        destLng = destLng,
-                        googleMapsApiKey = mapsApiKey,
-                        mapboxToken = mapboxToken
-                    )
-                }
-                routeOptions = fetched
-                if (selectedRouteIndex !in fetched.indices) {
-                    selectedRouteIndex = 0
+                val currentOrigin = LatLng(originLat, originLng)
+                val movedSinceLastFetchMeters = lastFetchedOrigin?.let {
+                    VehicleMovementController.haversineMeters(it, currentOrigin)
+                } ?: Double.MAX_VALUE
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val shouldFetch = !activeTracking ||
+                    routeOptions.isEmpty() ||
+                    lastFetchedOrigin == null ||
+                    movedSinceLastFetchMeters >= 80.0 ||
+                    (nowElapsed - lastFetchElapsedMs) >= 20_000L
+
+                if (shouldFetch) {
+                    val destLat = if (routeToPickup) pickup.latitude else destination.latitude
+                    val destLng = if (routeToPickup) pickup.longitude else destination.longitude
+                    val fetched = withContext(Dispatchers.IO) {
+                        fetchAlternativeRoadRoutes(
+                            originLat = originLat,
+                            originLng = originLng,
+                            destLat = destLat,
+                            destLng = destLng,
+                            googleMapsApiKey = mapsApiKey,
+                            mapboxToken = mapboxToken
+                        )
+                    }
+                    routeOptions = fetched
+                    lastFetchedOrigin = currentOrigin
+                    lastFetchElapsedMs = nowElapsed
+                    if (selectedRouteIndex !in fetched.indices) {
+                        selectedRouteIndex = 0
+                    }
                 }
             }
             if (!activeTracking) return@LaunchedEffect
-            delay(30_000L)
+            delay(2_000L)
         }
     }
 
@@ -550,16 +579,42 @@ fun DreamlandGoogleMap(
         }
     }
 
+    // Smoothly follow assigned shuttle during active trip while yielding to user gestures
+    LaunchedEffect(isMapLoaded, fleetCars, followDriverCamera, activeRideStatus, assignedDriverId) {
+        if (!isMapLoaded || !followDriverCamera) return@LaunchedEffect
+        if (activeRideStatus !in setOf(RideStatus.ASSIGNED, RideStatus.IN_PROGRESS)) return@LaunchedEffect
+        val driverCar = fleetCars.firstOrNull { it.driverId == assignedDriverId } ?: return@LaunchedEffect
+        val targetLatLng = LatLng(driverCar.latitude, driverCar.longitude)
+        val prevCam = lastFollowedCamPos
+        val movedMeters = prevCam?.let { VehicleMovementController.haversineMeters(it, targetLatLng) } ?: Double.MAX_VALUE
+        if (prevCam != null && movedMeters < 15.0) return@LaunchedEffect
+        lastFollowedCamPos = targetLatLng
+        val currentCam = cameraPositionState.position
+        val desiredPos = CameraPosition.Builder(currentCam)
+            .target(targetLatLng)
+            .zoom(maxOf(currentCam.zoom, 15.8f))
+            .tilt(if (is3DMode) 52f else currentCam.tilt)
+            .build()
+        runCatching {
+            cameraPositionState.animate(CameraUpdateFactory.newCameraPosition(desiredPos), 750)
+        }
+    }
+
     // Recenter on GPS button trigger
     LaunchedEffect(isMapLoaded, recenterTrigger, hasLiveGpsFix) {
         if (!isMapLoaded || recenterTrigger <= 0) return@LaunchedEffect
-        val target = if (hasLiveGpsFix) {
-            LatLng(currentLat, currentLng)
-        } else {
-            LatLng(DreamlandCatalog.DREAMLAND_CENTER_LAT, DreamlandCatalog.DREAMLAND_CENTER_LNG)
+        followDriverCamera = true
+        val assignedCar = if (activeRideStatus in setOf(RideStatus.ASSIGNED, RideStatus.ARRIVED, RideStatus.IN_PROGRESS)) {
+            latestFleetCars.firstOrNull { it.driverId == assignedDriverId }
+        } else null
+        val target = when {
+            assignedCar != null -> LatLng(assignedCar.latitude, assignedCar.longitude)
+            hasLiveGpsFix -> LatLng(currentLat, currentLng)
+            else -> LatLng(DreamlandCatalog.DREAMLAND_CENTER_LAT, DreamlandCatalog.DREAMLAND_CENTER_LNG)
         }
         val zoom = when {
             is3DMode -> 16.6f
+            assignedCar != null -> 16.0f
             hasLiveGpsFix -> 16.0f
             else -> 14.5f
         }

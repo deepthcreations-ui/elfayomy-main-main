@@ -72,7 +72,7 @@ object OtpRateLimiter {
 suspend fun linkExistingDriverViaBackend(confirmName: String? = null): DriverLinkOutcome =
     withContext(Dispatchers.IO) {
         val user = Firebase.auth.currentUser
-            ?: return@withContext DriverLinkOutcome.Error("يرجى إتمام التحقق من رقم الهاتف أولاً.")
+            ?: return@withContext DriverLinkOutcome.Error("يرجى تسجيل الدخول بالهاتف أو البريد الإلكتروني أولاً.")
 
         val token = runCatching { user.getIdToken(false).await()?.token }.getOrNull()
         if (token.isNullOrBlank()) {

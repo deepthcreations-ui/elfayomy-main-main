@@ -29,6 +29,11 @@ data class ResidentProfile(
     val notificationsEnabled: Boolean = true,
     val safetyAudioEnabled: Boolean = false,
     val photoUrl: String? = null,
+    val boundDeviceId: String? = null,
+    val boundDeviceLabel: String? = null,
+    val boundDeviceEmail: String? = null,
+    val boundAt: Long? = null,
+    val lastLoginMethod: String? = null,
     @com.google.firebase.firestore.ServerTimestamp val createdAt: Timestamp? = null,
     @com.google.firebase.firestore.ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -148,6 +153,7 @@ data class ShuttleDriver(
     val userId: String = "",
     val fullName: String = "",
     val phoneNumber: String = "",
+    val email: String? = null,
     val company: String = "elfayomy",
     val carNumber: String = "",
     val plateNumber: String = "",
@@ -929,6 +935,7 @@ data class DriverApplication(
     val birthDate: String = "",
     val nationalId: String = "",
     val phoneNumber: String = "",
+    val email: String? = null,
     val vehicleType: String = "سيارة",
     val vehicleModel: String = "",
     val vehicleColor: String = "",
@@ -974,8 +981,31 @@ data class RideChatMessage(
     @DocumentId val id: String = "",
     val rideId: String = "",
     val senderId: String = "",
+    val receiverId: String = "",
     val senderRole: String = "passenger",
     val senderName: String = "",
     val text: String = "",
-    @com.google.firebase.firestore.ServerTimestamp val createdAt: Timestamp? = null
+    val messageType: String = "text",
+    val status: String = "sent",
+    val clientMsgId: String = "",
+    @com.google.firebase.firestore.ServerTimestamp val deliveredAt: Timestamp? = null,
+    @com.google.firebase.firestore.ServerTimestamp val readAt: Timestamp? = null,
+    @com.google.firebase.firestore.ServerTimestamp val createdAt: Timestamp? = null,
+    val isFailedLocal: Boolean = false
 )
+
+@Keep
+@IgnoreExtraProperties
+data class ChatTypingStatus(
+    @DocumentId val userId: String = "",
+    val userRole: String = "passenger",
+    val isTyping: Boolean = false,
+    @com.google.firebase.firestore.ServerTimestamp val lastTypingAt: Timestamp? = null
+)
+
+data class SafetyPurgeSummary(
+    val firestoreDeletedCount: Int = 0,
+    val cloudinaryDeletedCount: Int = 0,
+    val cloudinaryMessage: String? = null
+)
+

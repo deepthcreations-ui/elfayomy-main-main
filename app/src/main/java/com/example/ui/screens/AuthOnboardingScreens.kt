@@ -298,6 +298,7 @@ fun WelcomeAuthScreen(
     var showGoogleConsentDialog by remember { mutableStateOf(false) }
     var driverConfirmName by remember { mutableStateOf("") }
     var driverJoinMode by remember { mutableStateOf(false) }
+    var driverExistingGoogleMode by remember { mutableStateOf(false) }
     var otpChannel by remember { mutableStateOf("whatsapp") }
     var whatsappStatusNote by remember { mutableStateOf<String?>(null) }
     var canFallbackToSms by remember { mutableStateOf(false) }
@@ -309,20 +310,58 @@ fun WelcomeAuthScreen(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = {
-                isLoading = false
-                if (driverJoinMode) {
-                    driverJoinMode = false
-                    onJoinDriverAfterAuth()
-                } else {
-                    onAuthSuccess()
+                when {
+                    driverExistingGoogleMode -> {
+                        driverExistingGoogleMode = false
+                        scope.launch {
+                            when (val outcome = linkExistingDriverViaBackend(driverConfirmName)) {
+                                is DriverLinkOutcome.Success -> {
+                                    isLoading = false
+                                    onExistingDriverAuthSuccess()
+                                }
+                                is DriverLinkOutcome.NotApproved -> {
+                                    isLoading = false
+                                    signOut(credentialManager, scope)
+                                    errorMessage = outcome.message
+                                }
+                                is DriverLinkOutcome.NeedsAdminReview -> {
+                                    isLoading = false
+                                    signOut(credentialManager, scope)
+                                    errorMessage = outcome.message
+                                }
+                                is DriverLinkOutcome.GenericDenied -> {
+                                    isLoading = false
+                                    signOut(credentialManager, scope)
+                                    errorMessage = outcome.message
+                                }
+                                is DriverLinkOutcome.Error -> {
+                                    isLoading = false
+                                    errorMessage = outcome.message
+                                }
+                            }
+                        }
+                    }
+                    driverJoinMode -> {
+                        isLoading = false
+                        driverJoinMode = false
+                        onJoinDriverAfterAuth()
+                    }
+                    else -> {
+                        isLoading = false
+                        onAuthSuccess()
+                    }
                 }
             },
             onAuthError = { msg ->
+                driverExistingGoogleMode = false
                 isLoading = false
                 errorMessage = msg
             },
             scope = scope,
-            onAuthCancelled = { isLoading = false }
+            onAuthCancelled = {
+                driverExistingGoogleMode = false
+                isLoading = false
+            }
         )
     }
 
@@ -701,7 +740,13 @@ fun WelcomeAuthScreen(
                     errorMessage = null
                     canFallbackToSms = false
                     isLoading = false
+                    driverExistingGoogleMode = false
                     subScreen = AuthSubScreen.DRIVER_CHOICE
+                },
+                onGoogleDriverLoginClick = {
+                    driverJoinMode = false
+                    driverExistingGoogleMode = true
+                    showGoogleConsentDialog = true
                 },
                 onSwitchToSmsNow = {
                     otpChannel = "sms"
@@ -1998,10 +2043,15 @@ fun OnboardingWizardScreen(
                     AnimatedContent(targetState = stepIndex, label = "onboarding_step") { step ->
                         when (step) {
                             0 -> Column {
+                                val hasVerifiedEmail = !profile.email.isNullOrBlank()
                                 OnboardingHeader(
                                     icon = Icons.Outlined.Person,
-                                    title = "إكمال الملف الشخصي الإجباري",
-                                    subtitle = "يرجى إدخال اسمك ورقم هاتفك الصحيح لضمان التواصل الفوري مع الكابتن وبدء الرحلات."
+                                    title = "إكمال الملف الشخصي",
+                                    subtitle = if (hasVerifiedEmail) {
+                                        "بريدك الإلكتروني مسجل وموثّق (${profile.email}). يمكنك تأكيد اسمك وإضافة رقم الهاتف اختيارياً."
+                                    } else {
+                                        "يرجى إدخال اسمك ورقم هاتفك الصحيح لضمان التواصل الفوري مع الكابتن وبدء الرحلات."
+                                    }
                                 )
                                 Spacer(modifier = Modifier.height(20.dp))
                                 ShuttleTextField(
@@ -2012,6 +2062,37 @@ fun OnboardingWizardScreen(
                                     leadingIcon = Icons.Outlined.Person,
                                     testTag = "onboarding_name_input"
                                 )
+                                if (hasVerifiedEmail) {
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    ShuttleCard(
+                                        containerColor = colors.blueTintSoft,
+                                        borderColor = colors.blueBorder
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.VerifiedUser,
+                                                contentDescription = null,
+                                                tint = colors.accentBlue,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Column {
+                                                Text(
+                                                    text = "البريد الإلكتروني المرتبط بالحساب",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.textSecondary
+                                                )
+                                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                                    Text(
+                                                        text = profile.email.orEmpty(),
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = colors.headingInk
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Spacer(modifier = Modifier.height(14.dp))
                                 if (profile.phoneVerified && !profile.phoneNumber.isNullOrBlank()) {
                                     ShuttleCard(
@@ -2048,7 +2129,7 @@ fun OnboardingWizardScreen(
                                         onValueChange = {
                                             phoneInput = it.filter { ch -> ch.isDigit() || ch == '+' }.take(15)
                                         },
-                                        label = "رقم الموبايل للتواصل (إجباري)",
+                                        label = if (hasVerifiedEmail) "رقم الموبايل للتواصل (اختياري)" else "رقم الموبايل للتواصل (إجباري)",
                                         placeholder = "010XXXXXXXX",
                                         leadingIcon = Icons.Outlined.Phone,
                                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
@@ -2178,7 +2259,7 @@ fun OnboardingWizardScreen(
                         0 -> ShuttlePrimaryButton(
                             text = "التالي",
                             onClick = { stepIndex = 1 },
-                            enabled = nameInput.isNotBlank() && (profile.phoneVerified || phoneInput.isNotBlank()),
+                            enabled = nameInput.isNotBlank() && (profile.phoneVerified || !profile.email.isNullOrBlank() || phoneInput.isNotBlank()),
                             testTag = "onboarding_profile_next_button"
                         )
 
@@ -2584,7 +2665,7 @@ private fun DriverChoiceAuthContent(
                                             color = colors.headingInk
                                         )
                                         Text(
-                                            text = "ادخل برقم هاتفك المسجل لاستعادة ملفك ومركبتك وسجل رحلاتك.",
+                                            text = "ادخل برقم هاتفك أو بريدك الإلكتروني المسجل لاستعادة ملفك ومركبتك.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.textSecondary
                                         )
@@ -2690,7 +2771,7 @@ private fun DriverChoiceAuthContent(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "لا ينشئ دخول السائق الموجود أي طلب جديد، ويتم التحقق عبر رقم الهاتف المؤكد.",
+                                text = "لا ينشئ دخول السائق الموجود أي طلب جديد، ويتم التحقق عبر رقم الهاتف أو حساب Google المسجل.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -2714,6 +2795,7 @@ private fun DriverPhoneEntryAuthContent(
     isLoading: Boolean,
     errorMessage: String?,
     onBack: () -> Unit,
+    onGoogleDriverLoginClick: () -> Unit,
     onSwitchToSmsNow: () -> Unit,
     onSubmitPhone: () -> Unit
 ) {
@@ -2994,6 +3076,32 @@ private fun DriverPhoneEntryAuthContent(
                             isLoading = isLoading,
                             testTag = "driver_phone_next_button"
                         )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onGoogleDriverLoginClick,
+                            enabled = !isLoading,
+                            shape = RoundedCornerShape(ShuttleTokens.ButtonRadius),
+                            border = BorderStroke(1.dp, colors.blueBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = colors.subtleSurface,
+                                contentColor = colors.headingInk
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("driver_existing_google_login_button")
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_google_g),
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "دخول الكابتن بالبريد الإلكتروني (Google)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
                 }
             }
@@ -3217,3 +3325,115 @@ private fun DriverOtpVerifyAuthContent(
         }
     }
 }
+
+@Composable
+fun DeviceLockedScreen(
+    identifier: String,
+    lockedDeviceLabel: String,
+    lockedAtMillis: Long,
+    isChecking: Boolean,
+    errorMessage: String?,
+    onRetryVerify: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    Surface(
+        color = colors.appBackground,
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .testTag("device_locked_screen")
+    ) {
+        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(24.dp)) {
+            ShuttleCard(
+                containerColor = colors.cardSurface,
+                borderColor = colors.errorAccent.copy(alpha = 0.35f),
+                cornerRadius = 24.dp,
+                padding = 22.dp,
+                modifier = Modifier.widthIn(max = ShuttleTokens.MaxContentWidth)
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(colors.errorSoft)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Lock,
+                            contentDescription = "حساب مرتبط بجهاز آخر",
+                            tint = colors.errorAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Text(
+                        text = "هذا الحساب مرتبط بجهاز آخر",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = colors.headingInk,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "حمايةً لحسابك، يُسمح بالدخول من جهاز واحد فقط. تواصل مع الإدارة لفك ارتباط الجهاز السابق قبل الدخول من هذا الهاتف.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textSecondary,
+                        textAlign = TextAlign.Center
+                    )
+                    ShuttleCard(
+                        containerColor = colors.subtleSurface,
+                        borderColor = colors.borderLight,
+                        cornerRadius = 16.dp,
+                        padding = 12.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (identifier.isNotBlank()) {
+                                Text(
+                                    text = "الحساب: $identifier",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.headingInk
+                                )
+                            }
+                            Text(
+                                text = "الجهاز المربوط حالياً: ${lockedDeviceLabel.ifBlank { "جهاز آخر مسجل" }}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                            if (lockedAtMillis > 0L) {
+                                val formatted = java.text.SimpleDateFormat("dd/MM/yyyy - HH:mm", java.util.Locale.forLanguageTag("ar-EG"))
+                                    .format(java.util.Date(lockedAtMillis))
+                                Text(
+                                    text = "وقت الربط: $formatted",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textSecondary
+                                )
+                            }
+                        }
+                    }
+                    if (!errorMessage.isNullOrBlank()) {
+                        AuthErrorBanner(errorMessage = errorMessage)
+                    }
+                    ShuttlePrimaryButton(
+                        text = "إعادة التحقق الآن",
+                        onClick = onRetryVerify,
+                        isLoading = isChecking,
+                        leadingIcon = Icons.Outlined.Refresh,
+                        testTag = "device_locked_retry_button"
+                    )
+                    ShuttleSecondaryButton(
+                        text = "تسجيل الخروج",
+                        onClick = onSignOut,
+                        enabled = !isChecking,
+                        testTag = "device_locked_sign_out_button"
+                    )
+                }
+            }
+        }
+    }
+}
+

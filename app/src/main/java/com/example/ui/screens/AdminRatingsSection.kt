@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ReportProblem
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.outlined.StarRate
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -115,7 +117,8 @@ fun AdminRatingsDriversTab(
     searchQuery: String,
     ratingFilter: String,
     headerContent: @Composable () -> Unit,
-    onSelectDriver: (DriverRatingsSummary) -> Unit
+    onSelectDriver: (DriverRatingsSummary) -> Unit,
+    onRetry: () -> Unit = {}
 ) {
     val colors = ShuttleTheme.colors
     val filteredRatings = remember(ratings, ratingFilter) {
@@ -166,7 +169,27 @@ fun AdminRatingsDriversTab(
                 padding = 14.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(error, color = colors.errorAccent, style = MaterialTheme.typography.bodyMedium)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(error, color = colors.errorAccent, style = MaterialTheme.typography.bodyMedium)
+                    OutlinedButton(
+                        onClick = onRetry,
+                        border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("retry_ratings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            tint = colors.errorAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "إعادة المحاولة",
+                            color = colors.errorAccent,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
             }
         }
 

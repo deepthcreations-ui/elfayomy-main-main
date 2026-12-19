@@ -28,7 +28,14 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
-import com.google.firebase.firestore.SetOptions
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -41,6 +48,7 @@ import kotlin.math.sqrt
  * - Filters collectionGroup("rides") by status + limit(5) to avoid unbounded reads.
  * - Filters noisy GPS points (accuracy > 50m, impossible speed jumps > 60 m/s).
  * - Stabilizes heading: ignores bearing when stopped (speed < 1.0 m/s) and computes bearing from points > 5m apart.
+ * - Maintains a periodic 12s heartbeat for stationary or gate-pinned drivers so availability never goes stale.
  */
 class DriverLocationService : Service() {
     private val firestore by lazy {
@@ -51,6 +59,8 @@ class DriverLocationService : Service() {
             FirebaseFirestore.getInstance()
         }
     }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var heartbeatJob: Job? = null
     private val fusedLocation by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private var callback: LocationCallback? = null
     private var activeRideListener: ListenerRegistration? = null
@@ -101,6 +111,7 @@ class DriverLocationService : Service() {
                     return@addOnSuccessListener
                 }
                 startLocationUpdates()
+                startHeartbeatLoop()
                 observeActiveRides(requestedDriverId)
             }
             .addOnFailureListener { stopTracking() }
@@ -176,6 +187,9 @@ class DriverLocationService : Service() {
         val hasActiveRide = activeRideSnapshots.isNotEmpty()
         val pinnedGate = getPinnedGate(this)
         if (!hasActiveRide && pinnedGate in GATE_STAND_IDS) {
+            if (lastWriteAt == 0L || elapsedSinceWrite >= GATE_HEARTBEAT_INTERVAL_MS) {
+                publishGateStandHeartbeat(id, pinnedGate)
+            }
             return
         }
         val minInterval = if (hasActiveRide) MIN_WRITE_INTERVAL_ACTIVE_MS else MIN_WRITE_INTERVAL_IDLE_MS
@@ -287,7 +301,96 @@ class DriverLocationService : Service() {
             }
     }
 
+    private fun startHeartbeatLoop() {
+        heartbeatJob?.cancel()
+        heartbeatJob = serviceScope.launch {
+            while (isActive) {
+                delay(GATE_HEARTBEAT_INTERVAL_MS)
+                val id = driverId ?: break
+                if (FirebaseAuth.getInstance().currentUser == null) break
+                val now = System.currentTimeMillis()
+                if (now - lastWriteAt >= GATE_HEARTBEAT_INTERVAL_MS) {
+                    val hasActiveRide = activeRideSnapshots.isNotEmpty()
+                    val pinnedGate = getPinnedGate(this@DriverLocationService)
+                    if (!hasActiveRide && pinnedGate in GATE_STAND_IDS) {
+                        publishGateStandHeartbeat(id, pinnedGate)
+                    } else {
+                        val lat = lastLat ?: 29.9698
+                        val lng = lastLng ?: 31.0445
+                        publishCoordinatesWrite(id, lat, lng, lastHeading, now)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun publishGateStandHeartbeat(id: String, gateId: String?) {
+        val now = System.currentTimeMillis()
+        val (gateLat, gateLng) = when (gateId) {
+            "gate_2" -> 29.9718 to 31.0468
+            "gate_3" -> 29.9727 to 31.0365
+            else -> 29.9698 to 31.0445
+        }
+        lastWriteAt = now
+        lastLat = gateLat
+        lastLng = gateLng
+        lastHeading = 0.0
+        publishCoordinatesWrite(id, gateLat, gateLng, 0.0, now)
+    }
+
+    private fun publishCoordinatesWrite(
+        id: String,
+        lat: Double,
+        lng: Double,
+        resolvedHeading: Double,
+        now: Long
+    ) {
+        val locationFields = mapOf(
+            "lat" to lat,
+            "lng" to lng,
+            "heading" to resolvedHeading,
+            "locationUpdatedAt" to now,
+            "updatedAt" to now
+        )
+        firestore.collection("drivers").document(id).update(locationFields)
+            .addOnFailureListener { error ->
+                Log.e(TAG, "Driver GPS write failed for $id", error)
+                if (error.message?.contains("PERMISSION_DENIED", ignoreCase = true) == true) stopTracking()
+            }
+        firestore.collection("public_drivers").document(id).update(locationFields)
+            .addOnFailureListener { error ->
+                val fsError = error as? com.google.firebase.firestore.FirebaseFirestoreException
+                if (fsError?.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                    firestore.collection("drivers").document(id).get().addOnSuccessListener { snap ->
+                        if (snap.exists() && snap.getString("verificationStatus") == "approved") {
+                            val fullFields = buildMap<String, Any> {
+                                listOf(
+                                    "company", "carNumber", "plateNumber", "vehicleModel", "vehicleColor",
+                                    "currentGateId", "onboardPassengerCount", "rating", "totalTrips"
+                                ).forEach { key -> snap.get(key)?.let { put(key, it) } }
+                                snap.getString("activeVehicleId")?.takeIf { it.isNotBlank() }?.let { put("activeVehicleId", it) }
+                                put("id", id)
+                                put("fullName", snap.getString("fullName")?.ifBlank { "سائق الفيومي" }?.take(100) ?: "سائق الفيومي")
+                                put("status", snap.getString("status")?.takeIf { it in setOf("available", "busy", "offline") } ?: "offline")
+                                put("lat", lat)
+                                put("lng", lng)
+                                put("heading", resolvedHeading)
+                                put("verificationStatus", "approved")
+                                put("locationUpdatedAt", now)
+                                put("updatedAt", now)
+                            }
+                            firestore.collection("public_drivers").document(id).set(fullFields)
+                        }
+                    }
+                } else {
+                    Log.e(TAG, "Public driver GPS mirror failed for $id", error)
+                }
+            }
+    }
+
     private fun stopTracking() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
         callback?.let { fusedLocation.removeLocationUpdates(it) }
         callback = null
         activeRideListener?.remove()
@@ -328,7 +431,7 @@ class DriverLocationService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_brand_logo)
+            .setSmallIcon(R.drawable.ic_notification_shuttle)
             .setContentTitle(getString(R.string.driver_location_notification_title))
             .setContentText(getString(R.string.driver_location_notification_text))
             .setContentIntent(openApp)
@@ -340,6 +443,9 @@ class DriverLocationService : Service() {
     }
 
     override fun onDestroy() {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        serviceScope.cancel()
         callback?.let { fusedLocation.removeLocationUpdates(it) }
         callback = null
         activeRideListener?.remove()
@@ -387,7 +493,8 @@ class DriverLocationService : Service() {
         private const val MIN_UPDATE_INTERVAL_MS = 2_000L
         private const val MIN_WRITE_INTERVAL_ACTIVE_MS = 3_500L
         private const val MIN_WRITE_INTERVAL_IDLE_MS = 10_000L
-        private const val HEARTBEAT_INTERVAL_MS = 20_000L
+        private const val HEARTBEAT_INTERVAL_MS = 12_000L
+        private const val GATE_HEARTBEAT_INTERVAL_MS = 12_000L
         private const val MIN_WRITE_DISTANCE_ACTIVE_METERS = 8.0
         private const val MIN_WRITE_DISTANCE_IDLE_METERS = 15.0
         private const val MIN_UPDATE_DISTANCE_METERS = 0f

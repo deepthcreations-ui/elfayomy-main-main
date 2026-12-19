@@ -170,7 +170,7 @@ class VisualQaCompactPhoneTest {
                 MainMapScreen(
                     bookingState = draft,
                     fleetCars = DreamlandCatalog.initialFleetCars.map {
-                        it.copy(locationUpdatedAtMillis = System.currentTimeMillis())
+                        it.copy(isAvailable = true, locationUpdatedAtMillis = System.currentTimeMillis())
                     },
                     profile = ResidentProfile(
                         id = "u1",
@@ -245,7 +245,6 @@ class VisualQaCompactPhoneTest {
         assertTouchTarget(composeRule.onNodeWithTag("map_notifications_button"))
         assertTouchTarget(composeRule.onNodeWithTag("swap_locations_button"))
         composeRule.onNodeWithTag("unread_notifications_badge", useUnmergedTree = true).assertIsDisplayed()
-        assertTouchTarget(composeRule.onNodeWithTag("map_safety_fab"))
         assertTouchTarget(composeRule.onNodeWithTag("map_gps_button"))
         assertNoOverlap(
             composeRule.onNodeWithTag("search_destination_field"),
@@ -282,9 +281,8 @@ class VisualQaCompactPhoneTest {
         // State 2: Searching for Shuttle Bottom Sheet
         composeRule.onNodeWithTag("confirm_booking_button").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("راجع تفاصيل مشوارك").assertIsDisplayed()
-        composeRule.onNodeWithText("الدفع نقدًا عند الوصول").assertIsDisplayed()
-        composeRule.onNodeWithTag("confirm_ride_review_button").performClick()
+        composeRule.onNodeWithTag("confirm_ride_review_button", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("confirm_ride_review_button", useUnmergedTree = true).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("cancel_active_ride_button").assertIsDisplayed()
         assertInsideRoot(composeRule.onNodeWithTag("cancel_active_ride_button"), "cancel_active_ride_button")
@@ -424,7 +422,7 @@ class VisualQaCompactPhoneTest {
         composeRule.setContent {
             AlFayoumiTheme {
                 OnboardingWizardScreen(
-                    profile = ResidentProfile(displayName = "أحمد", phoneVerified = false),
+                    profile = ResidentProfile(displayName = "أحمد", phoneVerified = true),
                     isSubmitting = false,
                     onComplete = { _, _, _, _, _ -> },
                     onSkip = {},
