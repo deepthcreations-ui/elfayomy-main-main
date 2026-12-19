@@ -1,0 +1,1693 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (Al-Fayoumi Shuttle + Legacy User Collections)
+// ===============================================================
+//
+// 1. Legacy/Core User-Scoped Collections (Preserved):
+//    - /users/{userId}
+//    - /users/{userId}/rides/{rideId}
+//    - /users/{userId}/addresses/{addressId}
+//    - /users/{userId}/notifications/{notificationId}
+//    - /users/{userId}/supportTickets/{ticketId}
+//
+// 2. Al-Fayoumi Shuttle Web/Capacitor Collections:
+//    - /drivers/{driverId}
+//      Fields: id, userId (opt), fullName, phoneNumber, company ('elfayomy'|'other'),
+//      carNumber, plateNumber, status ('available'|'busy'|'offline'), lat, lng, heading,
+//      shiftId, shiftStartedAt (opt), endedEarly (opt), endedEarlyReason (opt),
+//      nationalId (opt), vehicleModel (opt), vehicleColor (opt), idFrontUrl (opt),
+//      idBackUrl (opt), criminalRecordUrl (opt), verificationStatus, verificationNote (opt),
+//      rating (opt), totalTrips (opt), updatedAt (epoch ms int)
+//    - /residents/{residentId}
+//      Fields: id, userId, fullName, phoneNumber, phoneVerified, homeZoneId, homeZoneName (opt),
+//      homeUnit, homeLat, homeLng, googleEmail (opt), googleUid (opt), passkeyEnabled (opt),
+//      notificationsEnabled (opt), preferredLanguage (opt), themeMode (opt), distanceUnit (opt),
+//      emergencyPhone (opt), rating (opt), totalTrips (opt), createdAt (int), updatedAt (int)
+//    - /residents_google/{googleUid}
+//      Same schema as /residents/{residentId}, keyed by Firebase Google Auth UID.
+//    - /rides/{rideId}
+//      Fields: id, residentId, residentName, residentPhone, rideType ('private'|'shared'),
+//      passengerCount, pickupMode ('home'|'gps'|'custom'), pickup (LocationPoint map),
+//      destination (LocationPoint map), estimatedFare, fareNote (opt), isNegotiable (opt),
+//      distanceKm, durationMinutes, targetDriverId (opt), driverId (opt), driverName (opt),
+//      driverPhone (opt), carNumber (opt), plateNumber (opt), status, notes (opt),
+//      createdAt (int), updatedAt (int)
+//    - /handovers/{handoverId}
+//      Fields: id, fromDriverId, fromDriverName, toDriverId (opt), toDriverName (opt),
+//      carNumber, plateNumber, fromShift, toShift, odometerKm (opt), fuelLevel (opt),
+//      vehicleConditionOk, notes (opt), createdAt (int)
+//    - /saved_addresses/{addressId}
+//      Fields: id, residentId, label, addressText, category, zoneId (opt), lat, lng, createdAt (int)
+//    - /trusted_contacts/{contactId}
+//      Fields: id, residentId, name, phoneNumber, relation, notifyOnTrip, createdAt (int)
+//    - /safety_incidents/{incidentId}
+//      Fields: id, residentId, residentName, residentPhone, rideId (opt), driverId (opt),
+//      category, severity, status, description, lat (opt), lng (opt), createdAt (int), updatedAt (int)
+//    - /audio_recordings/{recordingId}
+//      Fields: id, residentId, rideId (opt), chunkIndex, durationSeconds, audioUrl,
+//      consentGrantedAt (int), createdAt (int)
+//    - /audio_access_logs/{logId}
+//      Fields: id, recordingId, accessedByAdminId, accessedByAdminName, reason, accessedAt (int)
+//    - /driver_link_audit_logs/{logId}
+//      Fields: driverId, uid, phoneNumber, linkedAt, method (written only by Admin SDK)
+//    - /trip_sharing_sessions/{sessionId}
+//      Fields: id, rideId, residentId, residentName, shareToken, shareUrl, active,
+//      expiresAt (int), createdAt (int)
+//    - /resident_notifications/{notificationId}
+//      Fields: id, residentId, title, body, category, read, createdAt (int)
+//    - /passkeys/{passkeyId}
+//      Fields: id, residentId, credentialId, deviceLabel, createdAt (int)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===============================================================
+    // Reusable Hardened Primitives & Auth Helpers
+    // ===============================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticated() {
+      return isSignedIn();
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        request.auth.token.role == 'admin'
+      );
+    }
+
+    function isDriverApplicationAdmin() {
+      return isAdmin() || (
+        isSignedIn() &&
+        request.auth.token.email == 'yooooosef.tv@gmail.com' &&
+        request.auth.token.email_verified == true
+      );
+    }
+
+    function driverAppPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid)/driverApplications/current;
+    }
+
+    function hasTokenDriverId() {
+      return isSignedIn() &&
+             'driverId' in request.auth.token &&
+             request.auth.token.driverId is string &&
+             request.auth.token.driverId.size() > 0;
+    }
+
+    function resolveCallerDriverId() {
+      let appPath = driverAppPath();
+      let hasApp = exists(appPath);
+      let appData = hasApp ? get(appPath).data : {};
+      return hasTokenDriverId()
+        ? request.auth.token.driverId
+        : ((hasApp && appData.status == 'approved' &&
+            'linkedDriverId' in appData && appData.linkedDriverId is string &&
+            appData.linkedDriverId.size() > 0)
+            ? appData.linkedDriverId
+            : request.auth.uid);
+    }
+
+    function callerDriverId() {
+      return isSignedIn() ? resolveCallerDriverId() : '';
+    }
+
+    function isDriver() {
+      let appPath = driverAppPath();
+      let selfDriverPath = /databases/$(database)/documents/drivers/$(request.auth.uid);
+      return isSignedIn() && (
+        request.auth.token.driver == true ||
+        request.auth.token.role == 'driver' ||
+        hasTokenDriverId() ||
+        isAdmin() ||
+        (exists(appPath) && get(appPath).data.status == 'approved') ||
+        (exists(selfDriverPath) && get(selfDriverPath).data.verificationStatus == 'approved')
+      );
+    }
+
+    function isApprovedDriverFor(driverId) {
+      let driverPath = /databases/$(database)/documents/drivers/$(driverId);
+      let hasDriver = isValidId(driverId) && exists(driverPath);
+      let d = hasDriver ? get(driverPath).data : {};
+      let direct = hasDriver && (
+        driverId == request.auth.uid ||
+        (hasTokenDriverId() && request.auth.token.driverId == driverId) ||
+        ('userId' in d && d.userId == request.auth.uid)
+      );
+      let appPath = driverAppPath();
+      let linked = hasDriver && !direct && d.verificationStatus == 'approved' &&
+        exists(appPath) &&
+        get(appPath).data.status == 'approved' &&
+        'linkedDriverId' in get(appPath).data &&
+        get(appPath).data.linkedDriverId == driverId;
+      return isSignedIn() && hasDriver && d.verificationStatus == 'approved' && (direct || linked);
+    }
+
+    function isApprovedLinkedDriver(driverId) {
+      return isApprovedDriverFor(driverId);
+    }
+
+    function isResidentOwner(residentId) {
+      return isSignedIn() && (
+        request.auth.uid == residentId ||
+        (exists(/databases/$(database)/documents/residents/$(residentId)) &&
+         (get(/databases/$(database)/documents/residents/$(residentId)).data.userId == request.auth.uid ||
+          get(/databases/$(database)/documents/residents/$(residentId)).data.googleUid == request.auth.uid))
+      );
+    }
+
+    function isDriverOwner(driverId) {
+      let driverPath = /databases/$(database)/documents/drivers/$(driverId);
+      let hasDriver = isValidId(driverId) && exists(driverPath);
+      let d = hasDriver ? get(driverPath).data : {};
+      let appPath = driverAppPath();
+      return isSignedIn() && isValidId(driverId) && (
+        request.auth.uid == driverId ||
+        (hasTokenDriverId() && request.auth.token.driverId == driverId) ||
+        (hasDriver && 'userId' in d && d.userId == request.auth.uid) ||
+        (hasDriver && d.verificationStatus == 'approved' &&
+         exists(appPath) &&
+         get(appPath).data.status == 'approved' &&
+         'linkedDriverId' in get(appPath).data &&
+         get(appPath).data.linkedDriverId == driverId)
+      );
+    }
+
+    function isRideDriver(rideData) {
+      let dId = ('driverId' in rideData && rideData.driverId is string) ? rideData.driverId : '';
+      return isSignedIn() && dId.size() > 0 && (
+        dId == request.auth.uid ||
+        (hasTokenDriverId() && dId == request.auth.token.driverId) ||
+        isDriverOwner(dId)
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEpochMs(ts) {
+      return ts is int && ts > 0 && ts <= 9999999999999;
+    }
+
+    function isValidUrl(url) {
+      return url is string &&
+             url.size() >= 8 &&
+             url.size() <= 500 &&
+             (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() <= 120 &&
+             email.matches('^[a-zA-Z0-9._%+\\-]+@[a-zA-Z0-9.\\-]+\\.[a-zA-Z]{2,}$');
+    }
+
+    function isValidLat(lat) {
+      return lat is number && lat >= -90.0 && lat <= 90.0;
+    }
+
+    function isValidLng(lng) {
+      return lng is number && lng >= -180.0 && lng <= 180.0;
+    }
+
+    function isValidShiftId(shiftId) {
+      return shiftId is string && (
+        shiftId in ['shift_06', 'shift_17', 'shift_22', 'shift_00', 'shift_01'] ||
+        shiftId.matches('^shift_[0-9]{10,13}$')
+      );
+    }
+
+    function isValidLocationPoint(point) {
+      return point is map &&
+             point.keys().hasAll(['name', 'lat', 'lng']) &&
+             point.keys().hasOnly(['name', 'area', 'lat', 'lng', 'zoneId']) &&
+             point.name is string && point.name.size() >= 1 && point.name.size() <= 160 &&
+             (!('area' in point) || (point.area is string && point.area.size() <= 120)) &&
+             isValidLat(point.lat) &&
+             isValidLng(point.lng) &&
+             (!('zoneId' in point) || (point.zoneId is string && point.zoneId.size() <= 64));
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // ===============================================================
+    // Legacy /users/{userId} Entity Validators (Preserved)
+    // ===============================================================
+    function isValidResidentProfile(data, userId) {
+      return data.userId == userId &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+             data.phoneVerified is bool &&
+             (!('safetyAudioEnabled' in data) || data.safetyAudioEnabled is bool) &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 60 &&
+             (!('email' in data) || isValidEmail(data.email)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 24)) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 1.0 && data.rating <= 5.0)) &&
+             (!('totalTrips' in data) || (data.totalTrips is int && data.totalTrips >= 0)) &&
+             (!('passkeyEnabled' in data) || data.passkeyEnabled is bool) &&
+             (!('driverModeActive' in data) || data.driverModeActive is bool) &&
+             (!('emergencyContactName' in data) || (data.emergencyContactName is string && data.emergencyContactName.size() <= 80)) &&
+             (!('emergencyContactPhone' in data) || (data.emergencyContactPhone is string && data.emergencyContactPhone.size() <= 24)) &&
+             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
+             (!('photoUrl' in data) || data.photoUrl == null || isValidUrl(data.photoUrl));
+    }
+
+    function isValidRideBooking(data, userId) {
+      return data.userId == userId &&
+             data.pickupName is string && data.pickupName.size() >= 1 && data.pickupName.size() <= 120 &&
+             isValidLat(data.pickupLat) &&
+             isValidLng(data.pickupLng) &&
+             data.destinationName is string && data.destinationName.size() >= 1 && data.destinationName.size() <= 120 &&
+             isValidLat(data.destinationLat) &&
+             isValidLng(data.destinationLng) &&
+             data.distanceKm is number && data.distanceKm >= 0.0 && data.distanceKm <= 1000.0 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 1440 &&
+             data.fareEgp is number && data.fareEgp >= 0.0 && data.fareEgp <= 50000.0 &&
+             data.vehicleType in ['shuttle', 'comfort', 'express'] &&
+             data.status in ['searching', 'assigned', 'arrived', 'in_progress', 'completed', 'cancelled', 'no_drivers_available'] &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 80)) &&
+             (!('vehiclePlate' in data) || (data.vehiclePlate is string && data.vehiclePlate.size() <= 30)) &&
+             (!('vehicleModel' in data) || (data.vehicleModel is string && data.vehicleModel.size() <= 60)) &&
+             (!('driverId' in data) || data.driverId == null || isValidId(data.driverId)) &&
+             (!('targetDriverId' in data) || data.targetDriverId == null || isValidId(data.targetDriverId)) &&
+             (!('targetDriverExpiresAt' in data) || data.targetDriverExpiresAt == null || data.targetDriverExpiresAt is timestamp) &&
+             (!('declinedDriverIds' in data) || (data.declinedDriverIds is list && data.declinedDriverIds.size() <= 20)) &&
+             (!('vehicleId' in data) || data.vehicleId == null || isValidId(data.vehicleId)) &&
+             (!('nearestDriverId' in data) || data.nearestDriverId == null || isValidId(data.nearestDriverId)) &&
+             (!('driverLat' in data) || data.driverLat == null || isValidLat(data.driverLat)) &&
+             (!('driverLng' in data) || data.driverLng == null || isValidLng(data.driverLng)) &&
+             (!('driverLocationUpdatedAt' in data) || data.driverLocationUpdatedAt == null || (data.driverLocationUpdatedAt is timestamp && data.driverLocationUpdatedAt <= request.time)) &&
+             (!('fareCollected' in data) || data.fareCollected is bool) &&
+             (!('safetyAudioUrl' in data) || data.safetyAudioUrl == null || isValidUrl(data.safetyAudioUrl)) &&
+             (!('safetyAudioDurationSec' in data) || (data.safetyAudioDurationSec is int && data.safetyAudioDurationSec >= 0 && data.safetyAudioDurationSec <= 10800)) &&
+             (!('safetyAudioDisabledByRider' in data) || data.safetyAudioDisabledByRider is bool) &&
+             (!('rideMode' in data) || data.rideMode in ['private', 'shared']) &&
+             (!('passengerCount' in data) || (data.passengerCount is int && data.passengerCount >= 1 && data.passengerCount <= 12)) &&
+             (!('seatsAvailable' in data) || (data.seatsAvailable is int && data.seatsAvailable >= 0 && data.seatsAvailable <= 12)) &&
+             (!('pickupPin' in data) || (data.pickupPin is string && data.pickupPin.size() <= 10)) &&
+             (!('pinVersion' in data) || data.pinVersion == 2) &&
+             (!('buildingDetails' in data) || (data.buildingDetails is string && data.buildingDetails.size() <= 200)) &&
+             (!('arrivedAt' in data) || data.arrivedAt == null || data.arrivedAt is timestamp) &&
+             (!('waitingDurationSeconds' in data) || (data.waitingDurationSeconds is int && data.waitingDurationSeconds >= 0 && data.waitingDurationSeconds <= 86400)) &&
+             (!('gateId' in data) || data.gateId == null || (data.gateId is string && data.gateId.size() <= 64));
+    }
+
+    function isValidSavedAddress(data, userId) {
+      return data.userId == userId &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             data.addressText is string && data.addressText.size() >= 1 && data.addressText.size() <= 200 &&
+             data.category in ['home', 'work', 'favorite', 'custom'] &&
+             isValidLat(data.latitude) &&
+             isValidLng(data.longitude);
+    }
+
+    function isValidNotification(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 300 &&
+             data.category in ['ride', 'safety', 'system'] &&
+             data.read is bool;
+    }
+
+    function isValidSupportTicket(data, userId) {
+      return data.userId == userId &&
+             data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 120 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             data.category in ['safety', 'trip', 'account', 'other'] &&
+             data.status in ['open', 'resolved'];
+    }
+
+    // ===============================================================
+    // Al-Fayoumi Shuttle Domain Validators
+    // ===============================================================
+    function isValidDriverProfile(data, driverId) {
+      return data.keys().hasAll([
+               'id', 'fullName', 'phoneNumber', 'company', 'carNumber', 'plateNumber',
+               'status', 'lat', 'lng', 'heading', 'shiftId', 'verificationStatus', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'userId', 'fullName', 'phoneNumber', 'company', 'carNumber', 'plateNumber', 'activeVehicleId',
+               'status', 'lat', 'lng', 'heading', 'shiftId', 'shiftStartedAt', 'endedEarly',
+               'endedEarlyReason', 'nationalId', 'vehicleModel', 'vehicleColor',
+               'idFrontUrl', 'idBackUrl', 'criminalRecordUrl', 'licenseUrl', 'verificationStatus',
+               'currentGateId', 'onboardPassengerCount',
+               'verificationNote', 'rating', 'totalTrips', 'approvedAt', 'locationUpdatedAt', 'updatedAt'
+             ]) &&
+             data.id == driverId &&
+             (!('userId' in data) || isValidId(data.userId)) &&
+             (!('activeVehicleId' in data) || data.activeVehicleId == null || isValidId(data.activeVehicleId)) &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24 &&
+             data.company in ['elfayomy', 'other'] &&
+             data.carNumber is string && data.carNumber.size() >= 1 && data.carNumber.size() <= 24 &&
+             data.plateNumber is string && data.plateNumber.size() >= 1 && data.plateNumber.size() <= 32 &&
+             data.status in ['available', 'busy', 'offline'] &&
+             (!('currentGateId' in data) || data.currentGateId == null || data.currentGateId in ['gate_2', 'gate_3']) &&
+             (!('onboardPassengerCount' in data) || (data.onboardPassengerCount is int && data.onboardPassengerCount >= 0 && data.onboardPassengerCount <= 4)) &&
+             isValidLat(data.lat) &&
+             isValidLng(data.lng) &&
+             data.heading is number && data.heading >= 0.0 && data.heading <= 360.0 &&
+             isValidShiftId(data.shiftId) &&
+             (!('shiftStartedAt' in data) || isValidEpochMs(data.shiftStartedAt)) &&
+             (!('endedEarly' in data) || data.endedEarly is bool) &&
+             (!('endedEarlyReason' in data) || (data.endedEarlyReason is string && data.endedEarlyReason.size() <= 250)) &&
+             (!('nationalId' in data) || (data.nationalId is string && data.nationalId.size() <= 32)) &&
+             (!('vehicleModel' in data) || (data.vehicleModel is string && data.vehicleModel.size() <= 60)) &&
+             (!('vehicleColor' in data) || (data.vehicleColor is string && data.vehicleColor.size() <= 40)) &&
+             (!('idFrontUrl' in data) || isValidUrl(data.idFrontUrl)) &&
+             (!('idBackUrl' in data) || isValidUrl(data.idBackUrl)) &&
+             (!('criminalRecordUrl' in data) || isValidUrl(data.criminalRecordUrl)) &&
+             (!('licenseUrl' in data) || isValidUrl(data.licenseUrl)) &&
+             data.verificationStatus in ['pending', 'approved', 'action_required'] &&
+             (!('verificationNote' in data) || (data.verificationNote is string && data.verificationNote.size() <= 300)) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 1.0 && data.rating <= 5.0)) &&
+             (!('totalTrips' in data) || (data.totalTrips is int && data.totalTrips >= 0)) &&
+             (!('approvedAt' in data) || isValidEpochMs(data.approvedAt)) &&
+             (!('locationUpdatedAt' in data) || isValidEpochMs(data.locationUpdatedAt)) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function hasApprovedActiveVehicle(driverId, data) {
+      let activeId = ('activeVehicleId' in data && data.activeVehicleId is string && data.activeVehicleId.size() > 0)
+        ? data.activeVehicleId
+        : (('activeVehicleId' in existing() && existing().activeVehicleId is string && existing().activeVehicleId.size() > 0) ? existing().activeVehicleId : '');
+      let vehiclePath = /databases/$(database)/documents/drivers/$(driverId)/vehicles/$(activeId.size() > 0 ? activeId : '_none_');
+      let hasVehicle = activeId.size() > 0 && exists(vehiclePath);
+      let vehicleData = hasVehicle ? get(vehiclePath).data : {};
+      let carNum = ('carNumber' in data && data.carNumber is string && data.carNumber.size() > 0)
+        ? data.carNumber
+        : (('carNumber' in existing() && existing().carNumber is string) ? existing().carNumber : '');
+      let plateNum = ('plateNumber' in data && data.plateNumber is string && data.plateNumber.size() > 0)
+        ? data.plateNumber
+        : (('plateNumber' in existing() && existing().plateNumber is string) ? existing().plateNumber : '');
+      let verStatus = ('verificationStatus' in data && data.verificationStatus is string)
+        ? data.verificationStatus
+        : (('verificationStatus' in existing() && existing().verificationStatus is string) ? existing().verificationStatus : '');
+      return (hasVehicle && vehicleData.driverId == driverId && vehicleData.status == 'approved') ||
+        (verStatus == 'approved' && carNum.size() >= 1 && plateNum.size() >= 1);
+    }
+
+    function ownerCanUpdateRide(userId) {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isOwner(userId) &&
+             incoming().userId == existing().userId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+             (
+               (existing().status in ['searching', 'assigned', 'arrived', 'in_progress'] &&
+                incoming().status == 'cancelled' &&
+                (!('waitingDurationSeconds' in incoming()) || (incoming().waitingDurationSeconds is int && incoming().waitingDurationSeconds >= 0 && incoming().waitingDurationSeconds <= 86400)) &&
+                changed.hasOnly(['status', 'waitingDurationSeconds', 'updatedAt'])) ||
+               (existing().status == 'searching' &&
+                incoming().status == 'no_drivers_available' &&
+                existing().createdAt is timestamp &&
+                existing().createdAt <= request.time - duration.value(5, 'm') &&
+                changed.hasOnly(['status', 'updatedAt'])) ||
+               (incoming().status == existing().status &&
+                (!('safetyAudioUrl' in incoming()) || incoming().safetyAudioUrl == null || isValidUrl(incoming().safetyAudioUrl)) &&
+                (!('safetyAudioDurationSec' in incoming()) || (incoming().safetyAudioDurationSec is int && incoming().safetyAudioDurationSec >= 0 && incoming().safetyAudioDurationSec <= 10800)) &&
+                (!('safetyAudioDisabledByRider' in incoming()) || incoming().safetyAudioDisabledByRider is bool) &&
+                changed.hasOnly(['safetyAudioUrl', 'safetyAudioDurationSec', 'safetyAudioDisabledByRider', 'updatedAt']))
+             );
+    }
+
+    function driverDeclineSearchingRide() {
+      let myDriverId = resolveCallerDriverId();
+      let driverPath = /databases/$(database)/documents/drivers/$(myDriverId);
+      let prevDeclines = ('declinedDriverIds' in existing()) ? existing().declinedDriverIds : [];
+      let changed = incoming().diff(existing()).affectedKeys();
+      return incoming().userId == existing().userId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+             isApprovedDriverFor(myDriverId) &&
+             get(driverPath).data.status == 'available' &&
+             (!('targetDriverId' in existing()) || existing().targetDriverId == null ||
+              existing().targetDriverId == myDriverId ||
+              (('targetDriverExpiresAt' in existing()) && existing().targetDriverExpiresAt is timestamp &&
+               existing().targetDriverExpiresAt <= request.time)) &&
+             !prevDeclines.hasAny([myDriverId]) &&
+             incoming().targetDriverId == null && incoming().targetDriverExpiresAt == null &&
+             incoming().nearestDriverId == null && incoming().vehicleId == null &&
+             incoming().declinedDriverIds is list && incoming().declinedDriverIds.size() <= 20 &&
+             incoming().declinedDriverIds.size() == (prevDeclines.size() + 1) &&
+             incoming().declinedDriverIds.hasAll(prevDeclines) &&
+             incoming().declinedDriverIds.hasAny([myDriverId]) &&
+             changed.hasOnly([
+               'declinedDriverIds', 'targetDriverId', 'targetDriverExpiresAt',
+               'nearestDriverId', 'vehicleId', 'updatedAt'
+             ]);
+    }
+
+    function driverAssignSearchingRide() {
+      let assignedDriverId = ('driverId' in incoming() && incoming().driverId is string) ? incoming().driverId : '';
+      let driverPath = /databases/$(database)/documents/drivers/$(assignedDriverId);
+      let driverData = isValidId(assignedDriverId) && exists(driverPath) ? get(driverPath).data : {};
+      let prevDeclines = ('declinedDriverIds' in existing()) ? existing().declinedDriverIds : [];
+      let changed = incoming().diff(existing()).affectedKeys();
+      return incoming().userId == existing().userId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+             isApprovedDriverFor(assignedDriverId) &&
+             !prevDeclines.hasAny([assignedDriverId]) &&
+             (!('targetDriverId' in existing()) || existing().targetDriverId == null ||
+              existing().targetDriverId == assignedDriverId ||
+              (('targetDriverExpiresAt' in existing()) && existing().targetDriverExpiresAt is timestamp &&
+               existing().targetDriverExpiresAt <= request.time)) &&
+             (!('driverName' in incoming()) || (incoming().driverName is string && incoming().driverName.size() <= 80)) &&
+             (!('vehiclePlate' in incoming()) || (incoming().vehiclePlate is string && incoming().vehiclePlate.size() <= 30)) &&
+             (!('vehicleModel' in incoming()) || (incoming().vehicleModel is string && incoming().vehicleModel.size() <= 60)) &&
+             (!('driverLat' in incoming()) || incoming().driverLat == null || isValidLat(incoming().driverLat)) &&
+             (!('driverLng' in incoming()) || incoming().driverLng == null || isValidLng(incoming().driverLng)) &&
+             (!('driverLocationUpdatedAt' in incoming()) || incoming().driverLocationUpdatedAt == null ||
+              (incoming().driverLocationUpdatedAt is timestamp && incoming().driverLocationUpdatedAt <= request.time)) &&
+             (!('activeVehicleId' in driverData) ||
+              driverData.activeVehicleId == null ||
+              driverData.activeVehicleId == '' ||
+              (('vehicleId' in incoming()) && incoming().vehicleId == driverData.activeVehicleId)) &&
+             changed.hasOnly([
+               'status', 'driverId', 'driverLat', 'driverLng', 'driverLocationUpdatedAt',
+               'driverName', 'vehiclePlate', 'vehicleModel', 'vehicleId', 'updatedAt'
+             ]);
+    }
+
+    function driverSubmitPinRide(userId, rideId) {
+      let pinPath = /databases/$(database)/documents/users/$(userId)/rides/$(rideId)/private/pickup_pin;
+      let pinCode = get(pinPath).data.code;
+      let prevAttempts = ('pinAttempts' in existing()) ? existing().pinAttempts : 0;
+      let changed = incoming().diff(existing()).affectedKeys();
+      return existing().status == 'arrived' &&
+             prevAttempts < 5 &&
+             incoming().driverId == existing().driverId &&
+             incoming().pinAttempt is string && incoming().pinAttempt.matches('^[0-9]{4}$') &&
+             exists(pinPath) &&
+             (
+               (incoming().status == 'in_progress' &&
+                incoming().pinAttempt == pinCode &&
+                incoming().pinAttempts == prevAttempts &&
+                incoming().waitingDurationSeconds is int &&
+                incoming().waitingDurationSeconds >= 0 &&
+                incoming().waitingDurationSeconds <= 86400 &&
+                changed.hasOnly(['status', 'waitingDurationSeconds', 'pinAttempt', 'pinAttempts', 'updatedAt'])) ||
+               (incoming().status == 'arrived' &&
+                incoming().pinAttempt != pinCode &&
+                incoming().pinAttempts == (prevAttempts + 1) &&
+                incoming().pinAttempts <= 5 &&
+                incoming().pinLastAttemptAt == request.time &&
+                incoming().updatedAt == request.time &&
+                changed.hasOnly(['pinAttempt', 'pinAttempts', 'pinLastAttemptAt', 'updatedAt']))
+             );
+    }
+
+    function driverUpdateActiveRide(userId, rideId) {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isDriver() &&
+             incoming().userId == existing().userId &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+             isRideDriver(existing()) &&
+             (
+               (incoming().status == 'cancelled' &&
+                (!('driverId' in incoming()) || incoming().driverId == existing().driverId) &&
+                (!('waitingDurationSeconds' in incoming()) || (incoming().waitingDurationSeconds is int && incoming().waitingDurationSeconds >= 0 && incoming().waitingDurationSeconds <= 86400)) &&
+                changed.hasOnly(['status', 'driverId', 'waitingDurationSeconds', 'updatedAt'])) ||
+               (existing().status == 'arrived' &&
+                incoming().status in ['in_progress', 'arrived'] &&
+                'pinAttempt' in incoming() &&
+                driverSubmitPinRide(userId, rideId)) ||
+               (existing().status == 'assigned' && incoming().status == 'arrived' &&
+                incoming().driverId == existing().driverId &&
+                (!('arrivedAt' in incoming()) || incoming().arrivedAt == null || incoming().arrivedAt is timestamp) &&
+                changed.hasOnly(['status', 'arrivedAt', 'updatedAt'])) ||
+               (incoming().status == existing().status &&
+                incoming().driverId == existing().driverId &&
+                (!('driverLat' in incoming()) || incoming().driverLat == null || isValidLat(incoming().driverLat)) &&
+                (!('driverLng' in incoming()) || incoming().driverLng == null || isValidLng(incoming().driverLng)) &&
+                (!('driverLocationUpdatedAt' in incoming()) || incoming().driverLocationUpdatedAt == null ||
+                 (incoming().driverLocationUpdatedAt is timestamp && incoming().driverLocationUpdatedAt <= request.time)) &&
+                changed.hasOnly(['driverLat', 'driverLng', 'driverLocationUpdatedAt', 'updatedAt'])) ||
+               (existing().status == 'in_progress' && incoming().status == 'completed' &&
+                incoming().driverId == existing().driverId &&
+                incoming().fareCollected == true &&
+                changed.hasOnly(['status', 'fareCollected', 'updatedAt']))
+             );
+    }
+
+    function canDeletePickupPin(userId, rideId) {
+      let afterRide = getAfter(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data;
+      return isDriver() &&
+             isRideDriver(afterRide) &&
+             afterRide.status == 'in_progress' &&
+             afterRide.pinAttempt == existing().code;
+    }
+
+    function canDriverOperationalUpdate(driverId) {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isApprovedDriverFor(driverId) &&
+             (!('userId' in existing()) || incoming().userId == existing().userId) &&
+             incoming().verificationStatus == existing().verificationStatus &&
+             (!('company' in existing()) || incoming().company == existing().company) &&
+             changed.hasOnly([
+               'status', 'currentGateId', 'onboardPassengerCount',
+               'lat', 'lng', 'heading', 'locationUpdatedAt', 'updatedAt'
+             ]) &&
+             isValidEpochMs(incoming().updatedAt) &&
+             (!('status' in changed) ||
+              (incoming().status in ['available', 'busy', 'offline'] &&
+               (incoming().status != 'available' || hasApprovedActiveVehicle(driverId, incoming())))) &&
+             (!('currentGateId' in changed) ||
+              incoming().currentGateId == null || incoming().currentGateId in ['gate_2', 'gate_3']) &&
+             (!('onboardPassengerCount' in changed) ||
+              (incoming().onboardPassengerCount is int && incoming().onboardPassengerCount >= 0 && incoming().onboardPassengerCount <= 4)) &&
+             ((!('lat' in changed) && !('lng' in changed) && !('heading' in changed) && !('locationUpdatedAt' in changed)) ||
+              (isValidLat(incoming().lat) &&
+               isValidLng(incoming().lng) &&
+               incoming().heading is number && incoming().heading >= 0 && incoming().heading <= 360 &&
+               isValidEpochMs(incoming().locationUpdatedAt)));
+    }
+
+    function isValidShuttleResident(data, residentId) {
+      return data.keys().hasAll([
+               'id', 'userId', 'fullName', 'phoneNumber', 'phoneVerified',
+               'homeZoneId', 'homeUnit', 'homeLat', 'homeLng', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'userId', 'fullName', 'phoneNumber', 'phoneVerified',
+               'homeZoneId', 'homeZoneName', 'homeUnit', 'homeLat', 'homeLng',
+               'googleEmail', 'googleUid', 'passkeyEnabled', 'notificationsEnabled',
+               'preferredLanguage', 'themeMode', 'distanceUnit', 'emergencyPhone',
+               'rating', 'totalTrips', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id == residentId &&
+             isValidId(data.userId) &&
+             data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24 &&
+             data.phoneVerified is bool &&
+             data.homeZoneId is string && data.homeZoneId.size() >= 1 && data.homeZoneId.size() <= 64 &&
+             (!('homeZoneName' in data) || (data.homeZoneName is string && data.homeZoneName.size() <= 100)) &&
+             data.homeUnit is string && data.homeUnit.size() >= 1 && data.homeUnit.size() <= 100 &&
+             isValidLat(data.homeLat) &&
+             isValidLng(data.homeLng) &&
+             (!('googleEmail' in data) || isValidEmail(data.googleEmail)) &&
+             (!('googleUid' in data) || isValidId(data.googleUid)) &&
+             (!('passkeyEnabled' in data) || data.passkeyEnabled is bool) &&
+             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
+             (!('preferredLanguage' in data) || data.preferredLanguage in ['ar', 'en']) &&
+             (!('themeMode' in data) || data.themeMode in ['light', 'dark']) &&
+             (!('distanceUnit' in data) || data.distanceUnit in ['km', 'm']) &&
+             (!('emergencyPhone' in data) || (data.emergencyPhone is string && data.emergencyPhone.size() <= 24)) &&
+             (!('rating' in data) || (data.rating is number && data.rating >= 1.0 && data.rating <= 5.0)) &&
+             (!('totalTrips' in data) || (data.totalTrips is int && data.totalTrips >= 0)) &&
+             isValidEpochMs(data.createdAt) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidShuttleRide(data, rideId) {
+      return data.keys().hasAll([
+               'id', 'residentId', 'residentName', 'residentPhone', 'rideType',
+               'passengerCount', 'pickupMode', 'pickup', 'destination', 'estimatedFare',
+               'distanceKm', 'durationMinutes', 'status', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'residentId', 'residentName', 'residentPhone', 'rideType',
+               'passengerCount', 'pickupMode', 'pickup', 'destination', 'estimatedFare',
+               'fareNote', 'isNegotiable', 'distanceKm', 'durationMinutes',
+               'targetDriverId', 'driverId', 'driverName', 'driverPhone',
+               'carNumber', 'plateNumber', 'status', 'notes', 'pickupPin',
+               'onboardPassengerCount', 'declinedDriverIds', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id == rideId &&
+             isValidId(data.residentId) &&
+             data.residentName is string && data.residentName.size() >= 1 && data.residentName.size() <= 100 &&
+             data.residentPhone is string && data.residentPhone.size() >= 6 && data.residentPhone.size() <= 24 &&
+             data.rideType in ['private', 'shared'] &&
+             data.passengerCount is int && data.passengerCount >= 1 && data.passengerCount <= 12 &&
+             data.pickupMode in ['home', 'gps', 'custom'] &&
+             isValidLocationPoint(data.pickup) &&
+             isValidLocationPoint(data.destination) &&
+             data.estimatedFare is number && data.estimatedFare >= 0.0 && data.estimatedFare <= 50000.0 &&
+             (!('fareNote' in data) || (data.fareNote is string && data.fareNote.size() <= 200)) &&
+             (!('isNegotiable' in data) || data.isNegotiable is bool) &&
+             data.distanceKm is number && data.distanceKm >= 0.0 && data.distanceKm <= 1000.0 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 1440 &&
+             (!('targetDriverId' in data) || isValidId(data.targetDriverId)) &&
+             (!('driverId' in data) || isValidId(data.driverId)) &&
+             (!('driverName' in data) || (data.driverName is string && data.driverName.size() <= 100)) &&
+             (!('driverPhone' in data) || (data.driverPhone is string && data.driverPhone.size() <= 24)) &&
+             (!('carNumber' in data) || (data.carNumber is string && data.carNumber.size() <= 24)) &&
+             (!('plateNumber' in data) || (data.plateNumber is string && data.plateNumber.size() <= 32)) &&
+             (!('pickupPin' in data) || (data.pickupPin is string && data.pickupPin.matches('^[0-9]{4}$'))) &&
+             (!('onboardPassengerCount' in data) || (data.onboardPassengerCount is int && data.onboardPassengerCount >= 0 && data.onboardPassengerCount <= 4)) &&
+             data.status in ['pending', 'accepted', 'arriving', 'arrived', 'in_progress', 'completed', 'cancelled'] &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             isValidEpochMs(data.createdAt) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidHandover(data, handoverId) {
+      return data.keys().hasAll([
+               'id', 'fromDriverId', 'fromDriverName', 'carNumber', 'plateNumber',
+               'fromShift', 'toShift', 'vehicleConditionOk', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'fromDriverId', 'fromDriverName', 'toDriverId', 'toDriverName',
+               'carNumber', 'plateNumber', 'fromShift', 'toShift', 'odometerKm',
+               'fuelLevel', 'vehicleConditionOk', 'notes', 'createdAt'
+             ]) &&
+             data.id == handoverId &&
+             isValidId(data.fromDriverId) &&
+             data.fromDriverName is string && data.fromDriverName.size() >= 1 && data.fromDriverName.size() <= 100 &&
+             (!('toDriverId' in data) || isValidId(data.toDriverId)) &&
+             (!('toDriverName' in data) || (data.toDriverName is string && data.toDriverName.size() <= 100)) &&
+             data.carNumber is string && data.carNumber.size() >= 1 && data.carNumber.size() <= 24 &&
+             data.plateNumber is string && data.plateNumber.size() >= 1 && data.plateNumber.size() <= 32 &&
+             isValidShiftId(data.fromShift) &&
+             isValidShiftId(data.toShift) &&
+             (!('odometerKm' in data) || (data.odometerKm is number && data.odometerKm >= 0.0 && data.odometerKm <= 2000000.0)) &&
+             (!('fuelLevel' in data) || (data.fuelLevel is string && data.fuelLevel.size() <= 40)) &&
+             data.vehicleConditionOk is bool &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidShuttleSavedAddress(data, addressId) {
+      return data.keys().hasAll([
+               'id', 'residentId', 'label', 'addressText', 'category', 'lat', 'lng', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'residentId', 'label', 'addressText', 'category', 'zoneId', 'lat', 'lng', 'createdAt'
+             ]) &&
+             data.id == addressId &&
+             isValidId(data.residentId) &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 60 &&
+             data.addressText is string && data.addressText.size() >= 1 && data.addressText.size() <= 200 &&
+             data.category in ['home', 'work', 'favorite', 'custom'] &&
+             (!('zoneId' in data) || (data.zoneId is string && data.zoneId.size() <= 64)) &&
+             isValidLat(data.lat) &&
+             isValidLng(data.lng) &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidTrustedContact(data, contactId) {
+      return data.keys().hasAll([
+               'id', 'residentId', 'name', 'phoneNumber', 'relation', 'notifyOnTrip', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'residentId', 'name', 'phoneNumber', 'relation', 'notifyOnTrip', 'createdAt'
+             ]) &&
+             data.id == contactId &&
+             isValidId(data.residentId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.phoneNumber is string && data.phoneNumber.size() >= 6 && data.phoneNumber.size() <= 24 &&
+             data.relation is string && data.relation.size() >= 1 && data.relation.size() <= 40 &&
+             data.notifyOnTrip is bool &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidSafetyIncident(data, incidentId) {
+      return data.keys().hasAll([
+               'id', 'residentId', 'residentName', 'residentPhone',
+               'category', 'severity', 'status', 'description', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'residentId', 'residentName', 'residentPhone', 'rideId', 'driverId',
+               'category', 'severity', 'status', 'description', 'lat', 'lng', 'createdAt', 'updatedAt'
+             ]) &&
+             data.id == incidentId &&
+             isValidId(data.residentId) &&
+             data.residentName is string && data.residentName.size() >= 1 && data.residentName.size() <= 100 &&
+             data.residentPhone is string && data.residentPhone.size() >= 6 && data.residentPhone.size() <= 24 &&
+             (!('rideId' in data) || isValidId(data.rideId)) &&
+             (!('driverId' in data) || isValidId(data.driverId)) &&
+             data.category in ['sos', 'route_deviation', 'behavior', 'lost_item', 'other'] &&
+             data.severity in ['low', 'medium', 'high', 'critical'] &&
+             data.status in ['open', 'investigating', 'resolved'] &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 1000 &&
+             (!('lat' in data) || isValidLat(data.lat)) &&
+             (!('lng' in data) || isValidLng(data.lng)) &&
+             isValidEpochMs(data.createdAt) &&
+             isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidAudioRecording(data, recordingId) {
+      return data.keys().hasAll([
+               'id', 'residentId', 'chunkIndex', 'durationSeconds',
+               'audioUrl', 'consentGrantedAt', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'residentId', 'rideId', 'chunkIndex', 'durationSeconds',
+               'audioUrl', 'consentGrantedAt', 'createdAt'
+             ]) &&
+             data.id == recordingId &&
+             isValidId(data.residentId) &&
+             (!('rideId' in data) || isValidId(data.rideId)) &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 10000 &&
+             data.durationSeconds is number && data.durationSeconds > 0.0 && data.durationSeconds <= 3600.0 &&
+             isValidUrl(data.audioUrl) &&
+             isValidEpochMs(data.consentGrantedAt) &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidAudioAccessLog(data, logId) {
+      return data.keys().hasAll([
+               'id', 'recordingId', 'accessedByAdminId', 'accessedByAdminName', 'reason', 'accessedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'recordingId', 'accessedByAdminId', 'accessedByAdminName', 'reason', 'accessedAt'
+             ]) &&
+             data.id == logId &&
+             isValidId(data.recordingId) &&
+             isValidId(data.accessedByAdminId) &&
+             data.accessedByAdminName is string && data.accessedByAdminName.size() >= 1 && data.accessedByAdminName.size() <= 100 &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+             isValidEpochMs(data.accessedAt);
+    }
+
+    function isValidTripSharingSession(data, sessionId) {
+      return data.keys().hasAll([
+               'id', 'rideId', 'residentId', 'residentName',
+               'shareToken', 'shareUrl', 'active', 'expiresAt', 'createdAt'
+             ]) &&
+             data.keys().hasOnly([
+               'id', 'rideId', 'residentId', 'residentName',
+               'shareToken', 'shareUrl', 'active', 'expiresAt', 'createdAt'
+             ]) &&
+             data.id == sessionId &&
+             isValidId(data.rideId) &&
+             isValidId(data.residentId) &&
+             data.residentName is string && data.residentName.size() >= 1 && data.residentName.size() <= 100 &&
+             data.shareToken is string && data.shareToken.size() >= 4 && data.shareToken.size() <= 64 &&
+             isValidUrl(data.shareUrl) &&
+             data.active is bool &&
+             isValidEpochMs(data.expiresAt) &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidResidentNotification(data, notificationId) {
+      return data.keys().hasAll(['id', 'residentId', 'title', 'body', 'category', 'read', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'residentId', 'title', 'body', 'category', 'read', 'createdAt']) &&
+             data.id == notificationId &&
+             isValidId(data.residentId) &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 500 &&
+             data.category in ['ride', 'safety', 'system'] &&
+             data.read is bool &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isValidPasskey(data, passkeyId) {
+      return data.keys().hasAll(['id', 'residentId', 'credentialId', 'deviceLabel', 'createdAt']) &&
+             data.keys().hasOnly(['id', 'residentId', 'credentialId', 'deviceLabel', 'createdAt']) &&
+             data.id == passkeyId &&
+             isValidId(data.residentId) &&
+             data.credentialId is string && data.credentialId.size() >= 8 && data.credentialId.size() <= 256 &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 100 &&
+             isValidEpochMs(data.createdAt);
+    }
+
+    function isOptionalShortString(data, field, maxLen) {
+      return !(field in data) ||
+             data[field] == null ||
+             (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidAdminSafetyRecording(data) {
+      return data.keys().hasAll(['userId', 'rideId', 'durationSeconds', 'status', 'createdAt']) &&
+             data.keys().hasOnly([
+               'userId', 'rideOwnerUserId', 'rideId', 'storageUrl', 'durationSeconds', 'status',
+               'driverId', 'driverName', 'driverPhone', 'carNumber',
+               'pickupName', 'destinationName', 'buildingDetails',
+               'passengerName', 'passengerPhone', 'rideStatus', 'uploadError',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.userId) &&
+             isOptionalShortString(data, 'rideOwnerUserId', 128) &&
+             data.rideId is string && data.rideId.size() <= 128 &&
+             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 10800 &&
+             data.status in ['uploading', 'uploaded', 'pending_upload', 'upload_failed'] &&
+             (!('storageUrl' in data) || data.storageUrl == null || isValidUrl(data.storageUrl)) &&
+             isOptionalShortString(data, 'driverId', 120) &&
+             isOptionalShortString(data, 'driverName', 120) &&
+             isOptionalShortString(data, 'driverPhone', 120) &&
+             isOptionalShortString(data, 'carNumber', 120) &&
+             isOptionalShortString(data, 'pickupName', 120) &&
+             isOptionalShortString(data, 'destinationName', 120) &&
+             isOptionalShortString(data, 'buildingDetails', 120) &&
+             isOptionalShortString(data, 'passengerName', 120) &&
+             isOptionalShortString(data, 'passengerPhone', 40) &&
+             isOptionalShortString(data, 'rideStatus', 120) &&
+             isOptionalShortString(data, 'uploadError', 120) &&
+             data.createdAt is timestamp &&
+             (!('updatedAt' in data) || data.updatedAt == null || (data.updatedAt is timestamp && data.updatedAt <= request.time));
+    }
+
+    // ===============================================================
+    // Legacy Collections: /users/{userId} & Subcollections (Preserved)
+    // ===============================================================
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'phoneVerified', 'city', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'phoneNumber', 'phoneVerified', 'city',
+                         'rating', 'totalTrips', 'passkeyEnabled', 'driverModeActive',
+                         'emergencyContactName', 'emergencyContactPhone', 'notificationsEnabled',
+                         'safetyAudioEnabled', 'photoUrl', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (!incoming().phoneVerified ||
+                        request.auth.token.firebase.sign_in_provider == 'phone' ||
+                        ('phone_number' in request.auth.token &&
+                         'phoneNumber' in incoming() &&
+                         request.auth.token.phone_number == incoming().phoneNumber)) &&
+                       isValidResidentProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidResidentProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (incoming().phoneVerified == existing().phoneVerified &&
+                        (incoming().phoneVerified == false ||
+                         ('phoneNumber' in existing() && incoming().phoneNumber == existing().phoneNumber))) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName', 'email', 'phoneNumber', 'city',
+                         'totalTrips', 'passkeyEnabled', 'driverModeActive',
+                         'emergencyContactName', 'emergencyContactPhone', 'notificationsEnabled',
+                         'updatedAt', 'safetyAudioEnabled', 'photoUrl'
+                       ]);
+
+      allow delete: if false;
+
+      // Driver KYC applications are private to the applicant and admins.
+      match /driverApplications/{applicationId} {
+        allow get: if isOwner(userId);
+        allow list: if false;
+
+        allow create: if isOwner(userId) &&
+                         applicationId == 'current' &&
+                         incoming().keys().hasAll([
+                           'userId', 'firstName', 'fatherName', 'grandfatherName', 'familyName',
+                           'birthDate', 'nationalId', 'phoneNumber', 'vehicleType', 'vehicleModel',
+                           'vehicleColor', 'plateNumber', 'fleetNumber', 'profilePhotoUrl',
+                           'idFrontUrl', 'idBackUrl', 'criminalRecordUrl', 'licenseUrl',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'firstName', 'fatherName', 'grandfatherName', 'familyName',
+                           'birthDate', 'nationalId', 'phoneNumber', 'vehicleType', 'vehicleModel',
+                           'vehicleColor', 'plateNumber', 'fleetNumber', 'profilePhotoUrl',
+                           'idFrontUrl', 'idBackUrl', 'criminalRecordUrl', 'licenseUrl',
+                           'status', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().userId == userId &&
+                         incoming().firstName is string && incoming().firstName.size() >= 2 && incoming().firstName.size() <= 50 &&
+                         incoming().fatherName is string && incoming().fatherName.size() >= 2 && incoming().fatherName.size() <= 50 &&
+                         incoming().grandfatherName is string && incoming().grandfatherName.size() >= 2 && incoming().grandfatherName.size() <= 50 &&
+                         incoming().familyName is string && incoming().familyName.size() >= 2 && incoming().familyName.size() <= 50 &&
+                         incoming().birthDate is string && incoming().birthDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+                         incoming().nationalId is string && incoming().nationalId.matches('^[0-9]{14}$') &&
+                         incoming().phoneNumber is string && incoming().phoneNumber.size() >= 8 && incoming().phoneNumber.size() <= 20 &&
+                         incoming().vehicleType is string && incoming().vehicleType.size() >= 2 && incoming().vehicleType.size() <= 30 &&
+                         incoming().vehicleModel is string && incoming().vehicleModel.size() >= 2 && incoming().vehicleModel.size() <= 100 &&
+                         incoming().vehicleColor in ['أزرق', 'رمادي', 'أبيض', 'أسود', 'برتقالي', 'أحمر'] &&
+                         incoming().plateNumber is string && incoming().plateNumber.size() >= 3 && incoming().plateNumber.size() <= 32 &&
+                         incoming().fleetNumber is string && incoming().fleetNumber.size() <= 32 &&
+                         isValidUrl(incoming().profilePhotoUrl) &&
+                         isValidUrl(incoming().idFrontUrl) &&
+                         isValidUrl(incoming().idBackUrl) &&
+                         isValidUrl(incoming().criminalRecordUrl) &&
+                         isValidUrl(incoming().licenseUrl) &&
+                         incoming().status == 'pending_review' &&
+                         incoming().createdAt == request.time &&
+                         incoming().updatedAt == request.time;
+
+        allow update: if isDriverApplicationAdmin();
+        allow delete: if false;
+      }
+
+      // Resident Rides Subcollection
+      match /rides/{rideId} {
+        allow get: if (isOwner(userId) || (isDriver() && (isRideDriver(existing()) || existing().status == 'searching'))) && isValidId(userId) && isValidId(rideId);
+        allow list: if isOwner(userId) || (isDriver() && (isRideDriver(resource.data) || resource.data.status == 'searching'));
+
+        // Spark-plan booking path: create the ride and its private pickup PIN in one
+        // batch. Price is restricted to published fare values and selected drivers
+        // must still be approved and available at commit time.
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && isValidId(rideId) &&
+          isValidRideBooking(incoming(), userId) &&
+          incoming().keys().hasAll([
+            'userId', 'pickupName', 'pickupLat', 'pickupLng', 'destinationName',
+            'destinationLat', 'destinationLng', 'distanceKm', 'durationMinutes',
+            'fareEgp', 'vehicleType', 'rideMode', 'passengerCount', 'seatsAvailable', 'pinAttempts',
+            'pinVersion', 'buildingDetails', 'status', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'pickupName', 'pickupLat', 'pickupLng', 'destinationName',
+            'destinationLat', 'destinationLng', 'distanceKm', 'durationMinutes',
+            'fareEgp', 'vehicleType', 'rideMode', 'passengerCount', 'seatsAvailable', 'pinAttempts',
+            'pinVersion', 'buildingDetails', 'status', 'targetDriverId',
+            'targetDriverExpiresAt', 'nearestDriverId', 'vehicleId', 'createdAt', 'updatedAt'
+          ]) &&
+          incoming().vehicleType == 'shuttle' &&
+          incoming().status == 'searching' && incoming().pinVersion == 2 &&
+          incoming().pinAttempts == 0 &&
+          incoming().createdAt == request.time && incoming().updatedAt == request.time &&
+          ((incoming().rideMode == 'shared' && incoming().fareEgp in [10, 20, 25]) ||
+           (incoming().rideMode == 'private' && incoming().fareEgp in [20, 30, 35, 40, 50, 55, 60, 75])) &&
+          incoming().pickupLat >= 29.930 && incoming().pickupLat <= 30.015 &&
+          incoming().destinationLat >= 29.930 && incoming().destinationLat <= 30.015 &&
+          incoming().pickupLng >= 30.930 && incoming().pickupLng <= 31.080 &&
+          incoming().destinationLng >= 30.930 && incoming().destinationLng <= 31.080 &&
+          (!('targetDriverId' in incoming()) || incoming().targetDriverId == null ||
+            (exists(/databases/$(database)/documents/drivers/$(incoming().targetDriverId)) &&
+             get(/databases/$(database)/documents/drivers/$(incoming().targetDriverId)).data.status == 'available' &&
+             get(/databases/$(database)/documents/drivers/$(incoming().targetDriverId)).data.verificationStatus == 'approved' &&
+             (!('vehicleId' in incoming()) || incoming().vehicleId == null ||
+              incoming().vehicleId == get(/databases/$(database)/documents/drivers/$(incoming().targetDriverId)).data.activeVehicleId)));
+
+        // Cancellation is a narrow status-only transition. Do not require the whole
+        // historical ride document to pass today's booking schema validator here: older
+        // server-created rides may carry optional legacy fields, while ownership,
+        // assignment, current state, and the exact changed-key set are still enforced.
+        allow update: if isValidId(userId) &&
+                         isValidId(rideId) &&
+                         !(existing().status in ['completed', 'cancelled']) &&
+                         ownerCanUpdateRide(userId);
+        allow update: if isValidId(userId) &&
+                         isValidId(rideId) &&
+                         existing().status == 'searching' &&
+                         incoming().status == 'searching' &&
+                         driverDeclineSearchingRide();
+        allow update: if isValidId(userId) &&
+                         isValidId(rideId) &&
+                         existing().status == 'searching' &&
+                         incoming().status == 'assigned' &&
+                         driverAssignSearchingRide();
+        allow update: if isValidId(userId) &&
+                         isValidId(rideId) &&
+                         existing().status in ['assigned', 'arrived', 'in_progress'] &&
+                         driverUpdateActiveRide(userId, rideId);
+
+        allow delete: if false;
+
+        match /private/{secretId} {
+          // Only the resident who owns the parent ride can read the pickup PIN.
+          allow get: if isOwner(userId) && secretId == 'pickup_pin';
+          allow create: if isOwner(userId) && secretId == 'pickup_pin' &&
+            existsAfter(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)) &&
+            getAfter(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.userId == request.auth.uid &&
+            getAfter(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status == 'searching' &&
+            incoming().keys().hasOnly(['code', 'attempts', 'createdAt']) &&
+            incoming().code is string && incoming().code.matches('^[0-9]{4}$') &&
+            incoming().attempts == 0 && incoming().createdAt == request.time;
+          allow delete: if secretId == 'pickup_pin' && canDeletePickupPin(userId, rideId);
+          allow list, update: if false;
+        }
+
+        // Real-time bidirectional chat messages for an active ride
+        match /messages/{messageId} {
+          allow get, list: if isValidId(userId) && isValidId(rideId) &&
+            (isOwner(userId) || isDriverApplicationAdmin() ||
+             (isDriver() && isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data)));
+
+          allow create: if isValidId(userId) && isValidId(rideId) && isValidId(messageId) &&
+            (get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data.status in ['assigned', 'arrived', 'in_progress']) &&
+            incoming().keys().hasAll(['id', 'rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+            incoming().keys().hasOnly(['id', 'rideId', 'senderId', 'senderRole', 'senderName', 'text', 'createdAt']) &&
+            incoming().id == messageId &&
+            incoming().rideId == rideId &&
+            incoming().senderId == request.auth.uid &&
+            incoming().senderName is string && incoming().senderName.size() >= 1 && incoming().senderName.size() <= 80 &&
+            incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 400 &&
+            incoming().createdAt == request.time &&
+            ((isOwner(userId) && incoming().senderRole == 'passenger') ||
+             (isDriver() &&
+              isRideDriver(get(/databases/$(database)/documents/users/$(userId)/rides/$(rideId)).data) &&
+              incoming().senderRole == 'driver'));
+
+          allow update, delete: if false;
+        }
+      }
+
+      // Saved Addresses Subcollection
+      match /addresses/{addressId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(addressId);
+        allow list: if isOwner(userId) || (isDriver() && isRideDriver(resource.data));
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(addressId) &&
+                         incoming().keys().hasAll([
+                           'userId', 'label', 'addressText', 'category',
+                           'latitude', 'longitude', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId', 'label', 'addressText', 'category',
+                           'latitude', 'longitude', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidSavedAddress(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(addressId) &&
+                         isValidSavedAddress(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'label', 'addressText', 'category', 'latitude', 'longitude', 'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(addressId);
+      }
+
+      // Notifications Subcollection
+      match /notifications/{notificationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(notificationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(notificationId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'body', 'category', 'read', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'body', 'category', 'read', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidNotification(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(notificationId) &&
+                         isValidNotification(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['read', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(notificationId);
+      }
+
+      // Support Tickets Subcollection
+      match /supportTickets/{ticketId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(ticketId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(ticketId) &&
+                         incoming().keys().hasAll(['userId', 'subject', 'message', 'category', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'subject', 'message', 'category', 'status', 'createdAt', 'updatedAt']) &&
+                         incoming().status == 'open' &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidSupportTicket(incoming(), userId);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // Al-Fayoumi Shuttle Collections
+    // ===============================================================
+
+    // 1. Drivers Fleet & Live Location
+    // Driver documents hold PII and KYC URLs. Public map reads must use a sanitized projection.
+    match /drivers/{driverId} {
+      allow get: if isDriverApplicationAdmin() || isDriverOwner(driverId);
+      allow list: if isDriverApplicationAdmin();
+
+      allow create: if isValidId(driverId) &&
+                       isValidDriverProfile(incoming(), driverId) &&
+                       (
+                         isDriverApplicationAdmin() ||
+                         (isDriver() &&
+                          incoming().userId == request.auth.uid &&
+                          incoming().verificationStatus in ['pending', 'approved'] &&
+                          incoming().status == 'offline')
+                       );
+
+      allow update: if isValidId(driverId) &&
+                       incoming().id == existing().id &&
+                       ((isDriverApplicationAdmin() && isValidDriverProfile(incoming(), driverId)) ||
+                        canDriverOperationalUpdate(driverId) ||
+                        (isValidDriverProfile(incoming(), driverId) && isDriver() &&
+                         isDriverOwner(driverId) &&
+                         !incoming().diff(existing()).affectedKeys().hasAny(['verificationStatus', 'userId', 'approvedAt']) &&
+                         incoming().company == existing().company &&
+                         (incoming().status != 'available' || hasApprovedActiveVehicle(driverId, incoming())) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fullName', 'phoneNumber', 'carNumber', 'plateNumber',
+                           'status', 'lat', 'lng', 'heading', 'shiftId', 'shiftStartedAt',
+                           'endedEarly', 'endedEarlyReason', 'nationalId', 'vehicleModel',
+                           'vehicleColor', 'idFrontUrl', 'idBackUrl', 'criminalRecordUrl',
+                           'currentGateId', 'onboardPassengerCount', 'updatedAt'
+                         ]))
+                       );
+
+      allow delete: if isAdmin();
+
+      // Callable functions own vehicle submissions and reviews. Drivers can read their
+      // own records, while the authenticated fleet administrator can review all requests.
+      match /vehicles/{vehicleId} {
+        allow get, list: if isDriverApplicationAdmin() || isDriverOwner(driverId);
+        allow create, update, delete: if false;
+      }
+    }
+
+    match /public_drivers/{driverId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isDriverApplicationAdmin() ||
+        (isDriver() && isDriverOwner(driverId) &&
+         get(/databases/$(database)/documents/drivers/$(driverId)).data.verificationStatus == 'approved' &&
+         incoming().keys().hasOnly([
+          'id', 'fullName', 'company', 'carNumber', 'plateNumber', 'vehicleModel', 'vehicleColor',
+          'activeVehicleId',
+          'status', 'lat', 'lng', 'heading', 'currentGateId', 'onboardPassengerCount',
+          'verificationStatus', 'rating', 'totalTrips', 'locationUpdatedAt', 'updatedAt'
+        ]) && incoming().keys().hasAll(['id', 'fullName', 'status', 'lat', 'lng', 'heading', 'verificationStatus', 'updatedAt']) &&
+         incoming().id == driverId && incoming().verificationStatus == 'approved' &&
+         incoming().fullName is string && incoming().fullName.size() <= 100 &&
+         incoming().status in ['available', 'busy', 'offline'] && isValidLat(incoming().lat) && isValidLng(incoming().lng) &&
+         (!('activeVehicleId' in incoming()) || incoming().activeVehicleId == null || isValidId(incoming().activeVehicleId)) &&
+         incoming().heading is number && incoming().heading >= 0 && incoming().heading <= 360 &&
+         (!('locationUpdatedAt' in incoming()) || isValidEpochMs(incoming().locationUpdatedAt)) &&
+         isValidEpochMs(incoming().updatedAt));
+      allow delete: if isDriverApplicationAdmin();
+    }
+
+    // 2. Residents (Strict Owner-Only PII Isolation)
+    match /residents/{residentId} {
+      allow get: if isAdmin() || isResidentOwner(residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() &&
+        (resource.data.userId == request.auth.uid || resource.data.googleUid == request.auth.uid)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(residentId) &&
+                       isValidShuttleResident(incoming(), residentId) &&
+                       (
+                         isAdmin() ||
+                         incoming().userId == request.auth.uid ||
+                         incoming().googleUid == request.auth.uid ||
+                         request.auth.uid == residentId
+                       );
+
+      allow update: if isSignedIn() &&
+                       isValidId(residentId) &&
+                       isValidShuttleResident(incoming(), residentId) &&
+                       incoming().id == existing().id &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (isResidentOwner(residentId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly([
+                            'fullName', 'phoneNumber', 'phoneVerified', 'homeZoneId',
+                            'homeZoneName', 'homeUnit', 'homeLat', 'homeLng',
+                            'googleEmail', 'googleUid', 'passkeyEnabled', 'notificationsEnabled',
+                            'preferredLanguage', 'themeMode', 'distanceUnit', 'emergencyPhone',
+                            'updatedAt'
+                          ]))
+                       );
+
+      allow delete: if false;
+    }
+
+    // 3. Residents Google Recovery Index (Strict Owner-Only PII Isolation)
+    match /residents_google/{googleUid} {
+      allow get: if isOwner(googleUid) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if (isOwner(googleUid) || isAdmin()) &&
+                       isValidId(googleUid) &&
+                       isValidShuttleResident(incoming(), incoming().id) &&
+                       incoming().googleUid == googleUid;
+
+      allow update: if (isOwner(googleUid) || isAdmin()) &&
+                       isValidId(googleUid) &&
+                       isValidShuttleResident(incoming(), incoming().id) &&
+                       incoming().id == existing().id &&
+                       incoming().userId == existing().userId &&
+                       incoming().googleUid == existing().googleUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'fullName', 'phoneNumber', 'phoneVerified', 'homeZoneId',
+                           'homeZoneName', 'homeUnit', 'homeLat', 'homeLng',
+                           'googleEmail', 'passkeyEnabled', 'notificationsEnabled',
+                           'preferredLanguage', 'themeMode', 'distanceUnit', 'emergencyPhone',
+                           'updatedAt'
+                         ])
+                       );
+
+      allow delete: if false;
+    }
+
+    // 4. Shuttle Rides
+    match /rides/{rideId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId) ||
+        (isDriver() && isRideDriver(resource.data));
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      ) || (isDriver() && isRideDriver(resource.data));
+
+      allow create: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidShuttleRide(incoming(), rideId) &&
+                       incoming().status == 'pending' &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(rideId) &&
+                       isValidShuttleRide(incoming(), rideId) &&
+                       incoming().id == existing().id &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         isAdmin() ||
+                         (
+                           !(existing().status in ['completed', 'cancelled']) &&
+                           (
+                             (isResidentOwner(existing().residentId) &&
+                              existing().status in ['pending', 'accepted', 'arriving', 'arrived'] &&
+                              incoming().status == 'cancelled' &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+                             (isDriver() &&
+                              (
+                              (existing().status == 'pending' && incoming().status == 'accepted' && isRideDriver(incoming())) ||
+                                (existing().status == 'accepted' && incoming().status in ['arriving', 'arrived', 'cancelled']) ||
+                                (existing().status == 'arriving' && incoming().status in ['arrived', 'cancelled']) ||
+                                (existing().status == 'arrived' && incoming().status == 'cancelled') ||
+                                (existing().status == 'in_progress' && incoming().status in ['completed', 'cancelled'])
+                              ) && (existing().status == 'pending' || isRideDriver(existing())) && incoming().diff(existing()).affectedKeys().hasOnly([
+                                'status', 'driverId', 'driverName', 'driverPhone',
+                                'carNumber', 'plateNumber', 'updatedAt'
+                              ])) ||
+                             (isDriver() && existing().status in ['accepted', 'arriving', 'arrived', 'in_progress'] &&
+                              incoming().status == existing().status &&
+                              incoming().diff(existing()).affectedKeys().hasOnly(['onboardPassengerCount', 'updatedAt']))
+                           )
+                         )
+                       );
+
+      allow delete: if false;
+    }
+
+    // 5. Shift Handover Logs (Driver & Admin Only, Immutable)
+    match /handovers/{handoverId} {
+      allow read: if isDriver();
+
+      allow create: if isDriver() &&
+                       isValidId(handoverId) &&
+                       isValidHandover(incoming(), handoverId);
+
+      allow update, delete: if false;
+    }
+
+    // 6. Saved Addresses (Owner-Only PII Isolation)
+    match /saved_addresses/{addressId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(addressId) &&
+                       isValidShuttleSavedAddress(incoming(), addressId) &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(addressId) &&
+                       isValidShuttleSavedAddress(incoming(), addressId) &&
+                       isResidentOwner(existing().residentId) &&
+                       incoming().id == existing().id &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'label', 'addressText', 'category', 'zoneId', 'lat', 'lng'
+                       ]);
+
+      allow delete: if isAdmin() || isResidentOwner(resource.data.residentId);
+    }
+
+    // 7. Trusted Contacts (Owner-Only PII Isolation)
+    match /trusted_contacts/{contactId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(contactId) &&
+                       isValidTrustedContact(incoming(), contactId) &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(contactId) &&
+                       isValidTrustedContact(incoming(), contactId) &&
+                       isResidentOwner(existing().residentId) &&
+                       incoming().id == existing().id &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'name', 'phoneNumber', 'relation', 'notifyOnTrip'
+                       ]);
+
+      allow delete: if isAdmin() || isResidentOwner(resource.data.residentId);
+    }
+
+    // 8. Safety Incidents (Owner Create/Read, Admin Triage)
+    match /safety_incidents/{incidentId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(incidentId) &&
+                       isValidSafetyIncident(incoming(), incidentId) &&
+                       incoming().status == 'open' &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if isAdmin() &&
+                       isValidId(incidentId) &&
+                       isValidSafetyIncident(incoming(), incidentId) &&
+                       incoming().id == existing().id &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+                       (
+                         (existing().status == 'open' && incoming().status in ['investigating', 'resolved']) ||
+                         (existing().status == 'investigating' && incoming().status == 'resolved')
+                       );
+
+      allow delete: if false;
+    }
+
+    // 9. Audio Recordings (Strict Owner/Admin Read, Owner Create, Immutable)
+    match /audio_recordings/{recordingId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(recordingId) &&
+                       isValidAudioRecording(incoming(), recordingId) &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update, delete: if false;
+    }
+
+    // 10. Audio Access Logs (Admin-Only Immutable Audit Trail)
+    match /audio_access_logs/{logId} {
+      allow read: if isAdmin();
+
+      allow create: if isAdmin() &&
+                       isValidId(logId) &&
+                       isValidAudioAccessLog(incoming(), logId) &&
+                       incoming().accessedByAdminId == request.auth.uid;
+
+      allow update, delete: if false;
+    }
+
+    // 11. Trip Sharing Sessions (Owner-Only PII Isolation)
+    match /trip_sharing_sessions/{sessionId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       isValidTripSharingSession(incoming(), sessionId) &&
+                       incoming().active == true &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if isSignedIn() &&
+                       isValidId(sessionId) &&
+                       isValidTripSharingSession(incoming(), sessionId) &&
+                       (isAdmin() || isResidentOwner(existing().residentId)) &&
+                       incoming().id == existing().id &&
+                       incoming().rideId == existing().rideId &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().shareToken == existing().shareToken &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['active', 'expiresAt']);
+
+      allow delete: if isAdmin() || isResidentOwner(resource.data.residentId);
+    }
+
+    // 12. Resident Notifications (Owner-Only Read/Update/Delete)
+    match /resident_notifications/{notificationId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       isValidResidentNotification(incoming(), notificationId) &&
+                       (isAdmin() || isResidentOwner(incoming().residentId));
+
+      allow update: if isSignedIn() &&
+                       isValidId(notificationId) &&
+                       isValidResidentNotification(incoming(), notificationId) &&
+                       isResidentOwner(existing().residentId) &&
+                       incoming().id == existing().id &&
+                       incoming().residentId == existing().residentId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+
+      allow delete: if isAdmin() || isResidentOwner(resource.data.residentId);
+    }
+
+    // 13. Passkeys (Owner-Only Credential Metadata, Immutable)
+    match /passkeys/{passkeyId} {
+      allow get: if isAdmin() || isResidentOwner(resource.data.residentId);
+      allow list: if isAdmin() || (
+        isSignedIn() && resource.data.residentId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(passkeyId) &&
+                       isValidPasskey(incoming(), passkeyId) &&
+                       isResidentOwner(incoming().residentId);
+
+      allow update: if false;
+      allow delete: if isAdmin() || isResidentOwner(resource.data.residentId);
+    }
+
+    // 14. Admin Support: Driver Applications (CollectionGroup)
+    match /{path=**}/driverApplications/{appId} {
+      allow read, update: if isDriverApplicationAdmin();
+      allow delete: if isDriverApplicationAdmin();
+    }
+
+    // 14a. Incoming ride requests (CollectionGroup)
+    // Drivers query rides across users/{uid}/rides, so the per-user match above
+    // is not sufficient for a collectionGroup("rides") listener.
+    match /{path=**}/rides/{rideId} {
+      allow get, list: if isDriverApplicationAdmin() ||
+        (isDriver() &&
+         (resource.data.status == 'searching' || isRideDriver(resource.data)));
+    }
+
+    // 15. Admin Safety Recordings
+    match /admin_safety_recordings/{recordingId} {
+      allow read: if isDriverApplicationAdmin();
+      allow create: if isSignedIn() &&
+        isValidId(recordingId) &&
+        isValidAdminSafetyRecording(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        (
+          incoming().rideId == '' ||
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)/rides/$(incoming().rideId)) ||
+          (
+            isDriver() &&
+            'rideOwnerUserId' in incoming() &&
+            incoming().rideOwnerUserId is string &&
+            isValidId(incoming().rideOwnerUserId) &&
+            exists(/databases/$(database)/documents/users/$(incoming().rideOwnerUserId)/rides/$(incoming().rideId))
+          )
+        ) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidAdminSafetyRecording(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().rideId == existing().rideId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isDriverApplicationAdmin() ||
+          (isSignedIn() &&
+           existing().userId == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'storageUrl', 'uploadError', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 16. Official Tariffs
+    match /tariffs/{tariffId} {
+      allow read: if isSignedIn();
+      allow write: if isDriverApplicationAdmin();
+    }
+
+    // 17. Admin Settings (e.g. daily driver goals)
+    match /admin_settings/{settingId} {
+      allow read: if isDriverApplicationAdmin();
+      allow write: if isDriverApplicationAdmin();
+    }
+
+    // 18. Driver Link Audit Logs (Written only by Cloud Function Admin SDK)
+    match /driver_link_audit_logs/{logId} {
+      allow read: if isDriverApplicationAdmin();
+      allow write: if false;
+    }
+
+    // 19. Immutable Pricing Rule Version Snapshots
+    match /pricing_versions/{versionId} {
+      allow read: if isDriverApplicationAdmin();
+      allow create, update: if isDriverApplicationAdmin() &&
+        incoming().versionNumber is int &&
+        incoming().versionNumber >= 1 &&
+        incoming().commissionPercent is number &&
+        incoming().commissionPercent >= 0 &&
+        incoming().commissionPercent <= 60;
+      allow delete: if false;
+    }
+
+    // 20. Promotions & Loyalty Rules
+    match /promotions/{promoId} {
+      allow read: if isSignedIn();
+      allow create, update: if isDriverApplicationAdmin() &&
+        incoming().code is string &&
+        incoming().code.size() >= 3 &&
+        incoming().value is number &&
+        incoming().value > 0 &&
+        incoming().targetType in ['customer', 'driver'];
+      allow delete: if isDriverApplicationAdmin();
+    }
+
+    // 21. Company Branding & Support Links (readable by signed-in users, admin writable)
+    match /company_branding/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isDriverApplicationAdmin();
+    }
+
+    // 22. External Hardware GPS Devices Registry
+    match /gps_devices/{deviceId} {
+      allow read, write: if isDriverApplicationAdmin();
+    }
+
+    // 23. Deduplicated GPS Geofence/Speed/Offline Alerts (no deletion for audit trail)
+    match /gps_alerts/{alertId} {
+      allow read: if isDriverApplicationAdmin();
+      allow create, update: if isDriverApplicationAdmin() &&
+        incoming().dedupKey is string &&
+        incoming().deviceId is string &&
+        incoming().alertType is string;
+      allow delete: if false;
+    }
+
+    // 24. WhatsApp Business Cloud API & Coexistence Public Status (Admin readable only; Admin SDK writes)
+    match /whatsapp_config/{docId} {
+      allow read: if isDriverApplicationAdmin();
+      allow write: if false;
+    }
+
+    // 25. WhatsApp Private Meta Credentials & Tokens (Strictly Admin SDK / Cloud Functions only)
+    match /whatsapp_private_config/{docId} {
+      allow read, write: if false;
+    }
+
+    // 26. WhatsApp Embedded Signup One-Time Sessions (Admin SDK only)
+    match /whatsapp_signup_sessions/{nonce} {
+      allow read, write: if false;
+    }
+
+    // 27. WhatsApp OTP Verification Challenges (Admin SDK only)
+    match /whatsapp_otp_challenges/{phoneE164} {
+      allow read, write: if false;
+    }
+
+    // 28. WhatsApp OTP Delivery Logs (Admin readable only; Cloud Functions write/update from Meta webhooks)
+    match /whatsapp_otp_logs/{wamid} {
+      allow read: if isDriverApplicationAdmin();
+      allow write: if false;
+    }
+
+    // 29. WhatsApp Webhook Telemetry Events (Admin readable only; Meta webhook receiver writes)
+    match /whatsapp_webhook_events/{eventId} {
+      allow read: if isDriverApplicationAdmin();
+      allow write: if false;
+    }
+
+    // 30. Post-Ride Driver Ratings (1 immutable rating per completed ride; low ratings <= 2 stars require reason)
+    match /ride_ratings/{ratingId} {
+      allow get, list: if isDriverApplicationAdmin() ||
+        (isSignedIn() && (resource.data.residentId == request.auth.uid || isApprovedDriverFor(resource.data.driverId)));
+
+      allow create: if isSignedIn() &&
+        isValidId(ratingId) &&
+        incoming().keys().hasAll([
+          'id', 'rideId', 'residentId', 'residentName', 'driverId', 'driverName',
+          'carNumber', 'pickupName', 'destinationName', 'stars', 'comment',
+          'lowRatingReason', 'createdAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'id', 'rideId', 'residentId', 'residentName', 'driverId', 'driverName',
+          'carNumber', 'pickupName', 'destinationName', 'stars', 'comment',
+          'lowRatingReason', 'createdAt'
+        ]) &&
+        incoming().id == ratingId &&
+        incoming().rideId == ratingId &&
+        incoming().residentId == request.auth.uid &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)/rides/$(ratingId)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)/rides/$(ratingId)).data.status == 'completed' &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)/rides/$(ratingId)).data.driverId == incoming().driverId &&
+        incoming().driverId is string && isValidId(incoming().driverId) &&
+        incoming().driverName is string && incoming().driverName.size() <= 100 &&
+        incoming().residentName is string && incoming().residentName.size() <= 100 &&
+        incoming().carNumber is string && incoming().carNumber.size() <= 24 &&
+        incoming().pickupName is string && incoming().pickupName.size() <= 160 &&
+        incoming().destinationName is string && incoming().destinationName.size() <= 160 &&
+        incoming().stars is int && incoming().stars >= 1 && incoming().stars <= 5 &&
+        incoming().comment is string && incoming().comment.size() <= 500 &&
+        incoming().lowRatingReason is string && incoming().lowRatingReason.size() <= 500 &&
+        (incoming().stars > 2 || incoming().lowRatingReason.size() >= 3) &&
+        incoming().createdAt == request.time;
+
+      allow update, delete: if false;
+    }
+  }
+}

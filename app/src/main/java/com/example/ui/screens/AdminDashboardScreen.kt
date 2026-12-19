@@ -1,0 +1,1770 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AdminPanelSettings
+import androidx.compose.material.icons.outlined.AttachMoney
+import androidx.compose.material.icons.outlined.Badge
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DirectionsCar
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.StarRate
+import androidx.compose.material.icons.outlined.TrendingUp
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.R
+import com.example.data.model.DriverApplication
+import com.example.data.model.DriverVehicle
+import com.example.data.model.DriverGoalSettings
+import com.example.data.model.DreamlandCatalog
+import com.example.data.model.OfficialTariffItem
+import com.example.data.model.RideBooking
+import com.example.data.model.RideRating
+import com.example.data.model.SafetyAudioRecording
+import com.example.data.model.ShuttleDriver
+import com.example.ui.viewmodel.UiState
+import com.example.ui.components.ShuttleCard
+import com.example.ui.components.ShuttlePrimaryButton
+import com.example.ui.components.ShuttleSecondaryButton
+import com.example.ui.components.ShuttleTopBar
+import com.example.ui.components.rememberReduceMotion
+import com.example.ui.theme.ActionBlue
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.ShuttleTheme
+import com.example.ui.theme.WarningAmber
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+
+private enum class AdminTab(val label: String, val icon: ImageVector) {
+    KYC("السائقون", Icons.Outlined.Badge),
+    VEHICLES("العربيات", Icons.Outlined.DirectionsCar),
+    FLEET("الأسطول", Icons.Outlined.DirectionsCar),
+    GOALS("الأهداف", Icons.Outlined.TrendingUp),
+    AUDIO("الأمان", Icons.Outlined.GraphicEq),
+    RATINGS("تقييمات السواقين", Icons.Outlined.StarRate),
+    TARIFFS("الأسعار", Icons.Outlined.AttachMoney)
+}
+
+@Composable
+fun AdminDashboardScreen(
+    applications: List<DriverApplication>,
+    vehicleRequests: List<DriverVehicle>,
+    applicationsError: String?,
+    fleetDrivers: List<ShuttleDriver>,
+    safetyRecordings: List<SafetyAudioRecording>,
+    safetyRecordingsError: String? = null,
+    rideRatings: List<RideRating> = emptyList(),
+    rideRatingsError: String? = null,
+    completedRidesState: UiState<List<RideBooking>> = UiState.Success(emptyList()),
+    driverGoalSettings: DriverGoalSettings = DriverGoalSettings(),
+    tariffOverrides: Map<Int, Int>,
+    isMutating: Boolean,
+    opsState: AdminPlatformOpsState = AdminPlatformOpsState(),
+    opsCallbacks: AdminPlatformOpsCallbacks = AdminPlatformOpsCallbacks(),
+    onApproveDriver: (DriverApplication, String, String) -> Unit,
+    onRejectDriver: (DriverApplication, String) -> Unit,
+    onReviewDriverVehicle: (DriverVehicle, Boolean, String) -> Unit,
+    onUpdateTariff: (OfficialTariffItem, Int) -> Unit,
+    onUpdateDriverGoals: (DriverGoalSettings) -> Unit = {},
+    onBack: () -> Unit
+) {
+    var activeTab by remember { mutableStateOf(AdminTab.KYC) }
+    var searchQuery by remember { mutableStateOf("") }
+    var showSearchBar by remember { mutableStateOf(true) }
+    var showFilters by remember { mutableStateOf(true) }
+    var showOpsHub by remember { mutableStateOf(false) }
+    var selectedAudioDriver by remember { mutableStateOf<DriverAudioGroup?>(null) }
+    var selectedRatingDriver by remember { mutableStateOf<DriverRatingsSummary?>(null) }
+    var kycFilter by remember { mutableStateOf("all") }
+    var fleetFilter by remember { mutableStateOf("all") }
+    var goalsDateRange by remember { mutableStateOf("today") }
+    var audioStatusFilter by remember { mutableStateOf("all") }
+    var audioDateFilter by remember { mutableStateOf("all") }
+    var ratingsFilter by remember { mutableStateOf("all") }
+    var tariffTypeFilter by remember { mutableStateOf("all") }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(activeTab) {
+        searchQuery = ""
+        if (activeTab != AdminTab.AUDIO) selectedAudioDriver = null
+        if (activeTab != AdminTab.RATINGS) selectedRatingDriver = null
+    }
+
+    val pendingCount = applications.count { it.status == "pending_review" } + vehicleRequests.size
+    val activatedCount = applications.count { it.status == "approved" }
+    val onlineCount = fleetDrivers.count { isDriverOnlineNow(it, nowMillis) }
+    val supportsSearch = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
+    val supportsFilters = activeTab in setOf(AdminTab.KYC, AdminTab.FLEET, AdminTab.GOALS, AdminTab.AUDIO, AdminTab.RATINGS, AdminTab.TARIFFS)
+
+    val colors = ShuttleTheme.colors
+
+    val overviewHeader: @Composable () -> Unit = {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (applicationsError != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.errorSoft,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.errorAccent.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        text = applicationsError,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        color = colors.errorAccent,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+            }
+
+            AdminEditorialBanner(
+                pendingCount = pendingCount,
+                onlineCount = onlineCount
+            )
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+            ) {
+                AdminKpiPill("طلبات معلقة", pendingCount.toString(), colors.warningAccent, Icons.Outlined.Badge, Modifier.width(136.dp))
+                AdminKpiPill("سائقون معتمدون", activatedCount.toString(), colors.accentBlue, Icons.Outlined.AdminPanelSettings, Modifier.width(146.dp))
+                AdminKpiPill("متصلون الآن", onlineCount.toString(), colors.successAccent, Icons.Outlined.DirectionsCar, Modifier.width(136.dp))
+                AdminKpiPill("تسجيلات الأمان", safetyRecordings.size.toString(), colors.accentBlue, Icons.Outlined.GraphicEq, Modifier.width(142.dp))
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                ModalDrawerSheet(
+                    drawerContainerColor = colors.cardSurface,
+                    modifier = Modifier.width(296.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp, vertical = 18.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = colors.blueTintSoft,
+                            border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(14.dp)
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.accentBlue.copy(alpha = 0.14f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = colors.accentBlue,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "لوحة تحكم الإدارة",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.headingInk
+                                    )
+                                    Text(
+                                        text = "$pendingCount معلق • $onlineCount متصل الآن",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "الأقسام الرئيسية",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+
+                        AdminTab.entries.forEach { tab ->
+                            val lowRatingsCount = rideRatings.count { it.stars <= 2 }
+                            val badgeCount = when (tab) {
+                                AdminTab.KYC -> applications.count { it.status == "pending_review" }
+                                AdminTab.VEHICLES -> vehicleRequests.size
+                                AdminTab.FLEET -> onlineCount
+                                AdminTab.AUDIO -> safetyRecordings.size
+                                AdminTab.RATINGS -> if (lowRatingsCount > 0) lowRatingsCount else rideRatings.size
+                                else -> 0
+                            }
+                            NavigationDrawerItem(
+                                label = {
+                                    Text(
+                                        text = tab.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = if (activeTab == tab) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    )
+                                },
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                badge = if (badgeCount > 0) {
+                                    {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = when {
+                                                tab == AdminTab.RATINGS && lowRatingsCount > 0 -> colors.errorSoft
+                                                tab == AdminTab.KYC || tab == AdminTab.VEHICLES -> colors.warningSoft
+                                                else -> colors.blueTint
+                                            }
+                                        ) {
+                                            Text(
+                                                text = badgeCount.toString(),
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = when {
+                                                    tab == AdminTab.RATINGS && lowRatingsCount > 0 -> colors.errorAccent
+                                                    tab == AdminTab.KYC || tab == AdminTab.VEHICLES -> colors.warningAccent
+                                                    else -> colors.accentBlue
+                                                },
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                } else null,
+                                selected = activeTab == tab,
+                                onClick = {
+                                    activeTab = tab
+                                    drawerScope.launch { drawerState.close() }
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = NavigationDrawerItemDefaults.colors(
+                                    selectedContainerColor = colors.blueTint,
+                                    selectedIconColor = colors.accentBlue,
+                                    selectedTextColor = colors.headingInk,
+                                    unselectedIconColor = colors.textSecondary,
+                                    unselectedTextColor = colors.textPrimary
+                                )
+                            )
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = colors.borderLight)
+
+                        Text(
+                            text = "إعدادات المنصة",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = colors.textSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+
+                        NavigationDrawerItem(
+                            label = {
+                                Text(
+                                    text = "مركز العمليات والإعدادات",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            },
+                            icon = { Icon(Icons.Outlined.Settings, contentDescription = "مركز العمليات والإعدادات") },
+                            selected = showOpsHub,
+                            onClick = {
+                                drawerScope.launch { drawerState.close() }
+                                showOpsHub = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = NavigationDrawerItemDefaults.colors(
+                                selectedContainerColor = colors.blueTint,
+                                selectedIconColor = colors.accentBlue,
+                                selectedTextColor = colors.headingInk,
+                                unselectedIconColor = colors.accentBlue,
+                                unselectedTextColor = colors.headingInk
+                            ),
+                            modifier = Modifier.testTag("admin_drawer_ops_hub_item")
+                        )
+
+                        Spacer(modifier = Modifier.weight(1f))
+                        HorizontalDivider(color = colors.borderLight, modifier = Modifier.padding(vertical = 8.dp))
+                        NavigationDrawerItem(
+                            label = { Text("العودة للتطبيق الرئيسي", style = MaterialTheme.typography.bodyMedium) },
+                            icon = { Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "رجوع") },
+                            selected = false,
+                            onClick = {
+                                drawerScope.launch { drawerState.close() }
+                                onBack()
+                            },
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
+                }
+            }
+        ) {
+        Scaffold(
+            containerColor = colors.appBackground,
+            topBar = {
+                Surface(
+                    color = colors.cardSurface,
+                    shadowElevation = 2.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.subtleSurface,
+                            border = BorderStroke(1.dp, colors.borderLight)
+                        ) {
+                            IconButton(
+                                onClick = { drawerScope.launch { drawerState.open() } },
+                                modifier = Modifier.testTag("admin_menu_drawer_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Menu,
+                                    contentDescription = "فتح أقسام لوحة الإدارة",
+                                    tint = colors.headingInk,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = activeTab.label,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = colors.headingInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "لوحة الإدارة • $pendingCount معلق • $onlineCount متصل",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (supportsFilters) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (showFilters) colors.blueTint else colors.subtleSurface,
+                                border = BorderStroke(1.dp, if (showFilters) colors.accentBlue else colors.borderLight)
+                            ) {
+                                IconButton(
+                                    onClick = { showFilters = !showFilters },
+                                    modifier = Modifier.testTag("admin_filter_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Tune,
+                                        contentDescription = "تصفية",
+                                        tint = if (showFilters) colors.accentBlue else colors.headingInk,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (supportsSearch) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (showSearchBar || searchQuery.isNotBlank()) colors.blueTint else colors.subtleSurface,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (showSearchBar || searchQuery.isNotBlank()) colors.accentBlue else colors.borderLight
+                                )
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        if (showSearchBar && searchQuery.isNotBlank()) {
+                                            searchQuery = ""
+                                        }
+                                        showSearchBar = !showSearchBar
+                                    },
+                                    modifier = Modifier.testTag("admin_search_toggle_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (showSearchBar) Icons.Outlined.Close else Icons.Outlined.Search,
+                                        contentDescription = "بحث",
+                                        tint = if (showSearchBar || searchQuery.isNotBlank()) colors.accentBlue else colors.headingInk,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = colors.subtleSurface,
+                            border = BorderStroke(1.dp, colors.borderLight)
+                        ) {
+                            IconButton(
+                                onClick = { showOpsHub = true },
+                                modifier = Modifier.testTag("admin_ops_hub_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Settings,
+                                    contentDescription = "مركز العمليات والإعدادات",
+                                    tint = colors.accentBlue,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                // Pinned sticky Search & Filter toolbar — always visible while scrolling
+                if (supportsSearch || supportsFilters) {
+                    Surface(
+                        color = colors.cardSurface,
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            AnimatedVisibility(visible = showSearchBar && supportsSearch) {
+                                val placeholderText = when (activeTab) {
+                                    AdminTab.KYC -> "ابحث بالاسم أو الهاتف أو الرقم القومي"
+                                    AdminTab.FLEET -> "ابحث باسم السائق أو رقم السيارة أو اللوحة"
+                                    AdminTab.AUDIO -> "ابحث بالسائق، الراكب، العمارة (NC 5B)، أو المسار"
+                                    AdminTab.RATINGS -> "ابحث باسم السائق، الراكب، أو سبب التقييم"
+                                    AdminTab.TARIFFS -> "ابحث عن بوابة أو منطقة"
+                                    else -> "بحث..."
+                                }
+                                OutlinedTextField(
+                                    value = searchQuery,
+                                    onValueChange = { searchQuery = it },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_global_search_input"),
+                                    singleLine = true,
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Outlined.Search,
+                                            contentDescription = null,
+                                            tint = colors.accentBlue
+                                        )
+                                    },
+                                    trailingIcon = if (searchQuery.isNotBlank()) {
+                                        {
+                                            IconButton(onClick = { searchQuery = "" }) {
+                                                Icon(Icons.Outlined.Close, contentDescription = "مسح البحث")
+                                            }
+                                        }
+                                    } else null,
+                                    placeholder = {
+                                        Text(
+                                            placeholderText,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                            }
+
+                            AnimatedVisibility(visible = showFilters && supportsFilters) {
+                                when (activeTab) {
+                                    AdminTab.KYC -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf(
+                                                "all" to "الكل (${applications.size})",
+                                                "pending_review" to "معلقة (${applications.count { it.status == "pending_review" }})",
+                                                "approved" to "معتمدة (${applications.count { it.status == "approved" }})",
+                                                "rejected" to "مرفوضة (${applications.count { it.status == "rejected" }})"
+                                            ).forEach { (key, label) ->
+                                                AdminStickyFilterChip(
+                                                    label = label,
+                                                    selected = kycFilter == key,
+                                                    onClick = { kycFilter = key }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    AdminTab.FLEET -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf("all" to "الكل", "online" to "متصل", "busy" to "في رحلة", "offline" to "غير متصل")
+                                                .forEach { (key, label) ->
+                                                    val count = fleetDrivers.count { driver ->
+                                                        val online = isDriverOnlineNow(driver, nowMillis)
+                                                        when (key) {
+                                                            "online" -> online
+                                                            "busy" -> online && driver.status == "busy"
+                                                            "offline" -> !online
+                                                            else -> true
+                                                        }
+                                                    }
+                                                    AdminStickyFilterChip(
+                                                        label = "$label ($count)",
+                                                        selected = fleetFilter == key,
+                                                        onClick = { fleetFilter = key }
+                                                    )
+                                                }
+                                        }
+                                    }
+
+                                    AdminTab.GOALS -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf("today" to "اليوم (القاهرة)", "week" to "آخر 7 أيام", "all" to "كل السجل")
+                                                .forEach { (key, label) ->
+                                                    AdminStickyFilterChip(
+                                                        label = label,
+                                                        selected = goalsDateRange == key,
+                                                        onClick = { goalsDateRange = key },
+                                                        solidSelected = true
+                                                    )
+                                                }
+                                        }
+                                    }
+
+                                    AdminTab.AUDIO -> {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                            ) {
+                                                listOf(
+                                                    "all" to "الكل (${safetyRecordings.size})",
+                                                    "uploaded" to "جاهز (${safetyRecordings.count { it.hasPlayableRemoteFile }})",
+                                                    "uploading" to "جارٍ الرفع (${safetyRecordings.count { it.status == "uploading" }})",
+                                                    "failed" to "فشل (${safetyRecordings.count { !it.hasPlayableRemoteFile && it.status != "uploading" }})"
+                                                ).forEach { (key, label) ->
+                                                    AdminStickyFilterChip(
+                                                        label = label,
+                                                        selected = audioStatusFilter == key,
+                                                        onClick = { audioStatusFilter = key }
+                                                    )
+                                                }
+                                            }
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .horizontalScroll(rememberScrollState())
+                                            ) {
+                                                listOf("all" to "كل التواريخ", "today" to "اليوم", "week" to "آخر 7 أيام")
+                                                    .forEach { (key, label) ->
+                                                        AdminStickyFilterChip(
+                                                            label = label,
+                                                            selected = audioDateFilter == key,
+                                                            onClick = { audioDateFilter = key },
+                                                            solidSelected = true
+                                                        )
+                                                    }
+                                            }
+                                        }
+                                    }
+
+                                    AdminTab.RATINGS -> {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState())
+                                        ) {
+                                            listOf(
+                                                "all" to "الكل (${rideRatings.size})",
+                                                "praise" to "إشادة (${rideRatings.count { it.stars >= 4 }})",
+                                                "complaints" to "شكاوى 1-2★ (${rideRatings.count { it.stars <= 2 }})"
+                                            ).forEach { (key, label) ->
+                                                AdminStickyFilterChip(
+                                                    label = label,
+                                                    selected = ratingsFilter == key,
+                                                    onClick = { ratingsFilter = key }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    AdminTab.TARIFFS -> {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                            listOf("all" to "الكل", "shared" to "تحميل للفرد", "private" to "مخصوص")
+                                                .forEach { (key, label) ->
+                                                    AdminStickyFilterChip(
+                                                        label = label,
+                                                        selected = tariffTypeFilter == key,
+                                                        onClick = { tariffTypeFilter = key },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                        }
+                                    }
+
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    }
+                    androidx.compose.material3.HorizontalDivider(color = colors.borderLight.copy(alpha = 0.7f))
+                }
+
+                AnimatedContent(
+                    targetState = activeTab,
+                    label = "admin_tab_content",
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 16.dp)
+                ) { currentTab ->
+                    when (currentTab) {
+                        AdminTab.KYC -> AdminKycTab(
+                            applications = applications,
+                            isMutating = isMutating,
+                            searchQuery = searchQuery,
+                            filterStatus = kycFilter,
+                            headerContent = overviewHeader,
+                            onApproveDriver = onApproveDriver,
+                            onRejectDriver = onRejectDriver
+                        )
+
+                        AdminTab.VEHICLES -> AdminVehicleReviewScreen(
+                            requests = vehicleRequests,
+                            isMutating = isMutating,
+                            headerContent = overviewHeader,
+                            onReview = onReviewDriverVehicle
+                        )
+
+                        AdminTab.FLEET -> AdminFleetTab(
+                            fleetDrivers = fleetDrivers,
+                            applications = applications,
+                            nowMillis = nowMillis,
+                            searchQuery = searchQuery,
+                            fleetFilter = fleetFilter,
+                            headerContent = overviewHeader
+                        )
+
+                        AdminTab.GOALS -> AdminDriverGoalsTab(
+                            fleetDrivers = fleetDrivers,
+                            completedRidesState = completedRidesState,
+                            safetyRecordings = safetyRecordings,
+                            goalSettings = driverGoalSettings,
+                            isMutating = isMutating,
+                            dateRange = goalsDateRange,
+                            headerContent = overviewHeader,
+                            onUpdateGoals = onUpdateDriverGoals
+                        )
+
+                        AdminTab.AUDIO -> AdminSafetyAudioDriversTab(
+                            recordings = safetyRecordings,
+                            completedRides = (completedRidesState as? UiState.Success)?.data.orEmpty(),
+                            fleetDrivers = fleetDrivers,
+                            nowMillis = nowMillis,
+                            error = safetyRecordingsError,
+                            searchQuery = searchQuery,
+                            statusFilter = audioStatusFilter,
+                            dateFilter = audioDateFilter,
+                            headerContent = overviewHeader,
+                            onSelectDriver = { selectedAudioDriver = it }
+                        )
+
+                        AdminTab.RATINGS -> AdminRatingsDriversTab(
+                            ratings = rideRatings,
+                            fleetDrivers = fleetDrivers,
+                            error = rideRatingsError,
+                            searchQuery = searchQuery,
+                            ratingFilter = ratingsFilter,
+                            headerContent = overviewHeader,
+                            onSelectDriver = { selectedRatingDriver = it }
+                        )
+
+                        AdminTab.TARIFFS -> AdminTariffsTab(
+                            tariffOverrides = tariffOverrides,
+                            isMutating = isMutating,
+                            searchQuery = searchQuery,
+                            rideTypeFilter = tariffTypeFilter,
+                            headerContent = overviewHeader,
+                            onUpdateTariff = onUpdateTariff
+                        )
+                    }
+                }
+            }
+        }
+        }
+
+        selectedAudioDriver?.let { group ->
+            DriverSafetyRecordingsDetailWindow(
+                group = group,
+                onBack = { selectedAudioDriver = null }
+            )
+        }
+
+        selectedRatingDriver?.let { summary ->
+            DriverRatingsDetailWindow(
+                summary = summary,
+                onBack = { selectedRatingDriver = null }
+            )
+        }
+
+        if (showOpsHub) {
+            AdminPlatformOpsScreen(
+                state = opsState,
+                completedRides = (completedRidesState as? UiState.Success)?.data.orEmpty(),
+                callbacks = opsCallbacks,
+                onBack = { showOpsHub = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminEditorialBanner(
+    pendingCount: Int,
+    onlineCount: Int
+) {
+    val reduceMotion = rememberReduceMotion()
+    val alphaAnim = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    LaunchedEffect(reduceMotion) {
+        if (reduceMotion) {
+            alphaAnim.snapTo(1f)
+        } else {
+            alphaAnim.animateTo(1f, animationSpec = tween(durationMillis = 380, easing = FastOutSlowInEasing))
+        }
+    }
+    val livePulse = if (reduceMotion || onlineCount == 0) {
+        1f
+    } else {
+        val inf = rememberInfiniteTransition(label = "admin_live_pulse")
+        val p by inf.animateFloat(
+            initialValue = 0.8f,
+            targetValue = 1.22f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "admin_pulse"
+        )
+        p
+    }
+
+    val colors = ShuttleTheme.colors
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.blueBorder.copy(alpha = 0.8f)),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(alphaAnim.value)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Brush.horizontalGradient(listOf(colors.appBackground, colors.blueTintSoft)))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .scale(livePulse)
+                            .clip(CircleShape)
+                            .background(if (onlineCount > 0) colors.successAccent else ActionBlue)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "مركز عمليات الفيومي ترانسبورت",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = colors.headingInk
+                    )
+                }
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = if (pendingCount > 0) {
+                        "يوجد $pendingCount طلب انضمام بانتظار المراجعة، و$onlineCount كابتن متصل الآن."
+                    } else {
+                        "جميع الطلبات مراجعة، و$onlineCount كابتن متصل على الشبكة."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            Image(
+                painter = painterResource(id = R.drawable.ill_driver_welcome),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(width = 96.dp, height = 62.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminEmptyStateCard(message: String) {
+    val colors = ShuttleTheme.colors
+    ShuttleCard(
+        containerColor = colors.blueTintSoft,
+        borderColor = colors.blueBorder.copy(alpha = 0.7f),
+        cornerRadius = 18.dp,
+        padding = 18.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.ill_loading_empty),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(width = 110.dp, height = 74.dp)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.headingInk,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdminKpiPill(
+    label: String,
+    value: String,
+    accent: Color,
+    icon: ImageVector,
+    modifier: Modifier = Modifier
+) {
+    val colors = ShuttleTheme.colors
+    ShuttleCard(
+        containerColor = colors.cardSurface,
+        borderColor = colors.blueBorder.copy(alpha = 0.65f),
+        cornerRadius = 16.dp,
+        padding = 11.dp,
+        modifier = modifier
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(accent.copy(alpha = 0.14f))
+            ) {
+                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(value, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = accent)
+    }
+}
+
+@Composable
+private fun AdminStickyFilterChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    solidSelected: Boolean = false
+) {
+    val colors = ShuttleTheme.colors
+    val containerColor = when {
+        selected && solidSelected -> colors.accentBlue
+        selected -> colors.blueTint
+        else -> colors.subtleSurface
+    }
+    val contentColor = when {
+        selected && solidSelected -> PureWhite
+        selected -> colors.headingInk
+        else -> colors.textSecondary
+    }
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        border = BorderStroke(1.dp, if (selected) colors.accentBlue else colors.borderLight),
+        modifier = modifier
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
+        )
+    }
+}
+
+@Composable
+private fun AdminKycTab(
+    applications: List<DriverApplication>,
+    isMutating: Boolean,
+    searchQuery: String,
+    filterStatus: String,
+    headerContent: @Composable () -> Unit,
+    onApproveDriver: (DriverApplication, String, String) -> Unit,
+    onRejectDriver: (DriverApplication, String) -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    var previewImageUrl by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var rejectTarget by remember { mutableStateOf<DriverApplication?>(null) }
+    var rejectReason by remember { mutableStateOf("") }
+
+    if (previewImageUrl != null) {
+        val (title, url) = previewImageUrl!!
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { previewImageUrl = null },
+            title = { Text(title, color = colors.headingInk) },
+            text = {
+                AsyncImage(
+                    model = url,
+                    contentDescription = title,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(340.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { previewImageUrl = null }) { Text("إغلاق") }
+            }
+        )
+    }
+
+    if (rejectTarget != null) {
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { rejectTarget = null },
+            title = { Text("سبب رفض الطلب", color = colors.headingInk) },
+            text = {
+                OutlinedTextField(
+                    value = rejectReason,
+                    onValueChange = { rejectReason = it },
+                    label = { Text("اكتب سبب الرفض ليظهر للسائق") },
+                    placeholder = { Text("مثال: صورة البطاقة غير واضحة") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val target = rejectTarget!!
+                        rejectTarget = null
+                        onRejectDriver(target, rejectReason)
+                        rejectReason = ""
+                    }
+                ) {
+                    Text("تأكيد الرفض", color = colors.errorAccent)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { rejectTarget = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    val query = searchQuery.trim()
+    val filtered = applications.filter { app ->
+        val matchesStatus = filterStatus == "all" || app.status == filterStatus
+        val searchable = listOf(app.firstName, app.fatherName, app.grandfatherName, app.familyName, app.phoneNumber, app.nationalId)
+            .joinToString(" ")
+        matchesStatus && (query.isBlank() || searchable.contains(query, ignoreCase = true))
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        headerContent()
+
+        if (filtered.isEmpty()) {
+            AdminEmptyStateCard("لا توجد طلبات في هذا التصنيف حالياً.")
+        } else {
+            filtered.forEach { app ->
+                AdminDriverApplicationCard(
+                    app = app,
+                    isMutating = isMutating,
+                    onPreviewDoc = { label, url -> previewImageUrl = label to url },
+                    onApprove = { color, fleet -> onApproveDriver(app, color, fleet) },
+                    onReject = { rejectTarget = app }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}
+
+@Composable
+private fun AdminDriverApplicationCard(
+    app: DriverApplication,
+    isMutating: Boolean,
+    onPreviewDoc: (String, String) -> Unit,
+    onApprove: (String, String) -> Unit,
+    onReject: () -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    var colorInput by remember(app.userId, app.vehicleColor) { mutableStateOf(app.vehicleColor) }
+    var fleetInput by remember(app.userId, app.fleetNumber) { mutableStateOf(app.fleetNumber) }
+    var expanded by remember(app.userId, app.status) { mutableStateOf(app.status == "pending_review") }
+
+    val fullName = listOf(app.firstName, app.fatherName, app.grandfatherName, app.familyName)
+        .filter { it.isNotBlank() }
+        .joinToString(" ")
+        .ifBlank { "متقدم بدون اسم" }
+
+    val (badgeText, badgeBg, badgeFg) = when (app.status) {
+        "approved" -> Triple("معتمد", colors.successSoft, colors.successAccent)
+        "rejected" -> Triple("مرفوض", colors.errorSoft, colors.errorAccent)
+        else -> Triple("قيد المراجعة", colors.blueTint, colors.accentBlue)
+    }
+
+    ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 18.dp, padding = 14.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(fullName, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                Surface(shape = RoundedCornerShape(10.dp), color = badgeBg) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = badgeFg,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text("الهاتف: ${app.phoneNumber} • الرقم القومي: ${app.nationalId}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+            if (app.status == "approved") {
+                val activationMillis = app.approvedAt.takeIf { it > 0L }
+                    ?: app.updatedAt?.toDate()?.time
+                    ?: app.createdAt?.toDate()?.time
+                if (activationMillis != null) {
+                    Text("تاريخ التفعيل: ${formatAdminDate(activationMillis)}", style = MaterialTheme.typography.bodySmall, color = colors.successAccent)
+                }
+            }
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "إخفاء التفاصيل والمستندات" else "التفاصيل والمستندات")
+            }
+
+            if (expanded) {
+                Text("تاريخ الميلاد: ${app.birthDate} • نوع السيارة: ${app.vehicleType}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                Text(
+                    "السيارة: ${app.vehicleModel} • اللون: ${app.vehicleColor} • لوحة: ${app.plateNumber} • رقم الشاتل: ${app.fleetNumber.ifBlank { "—" }}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textPrimary
+                )
+
+            if (!app.rejectionReason.isNullOrBlank()) {
+                Text("سبب الرفض: ${app.rejectionReason}", style = MaterialTheme.typography.bodySmall, color = colors.errorAccent)
+            }
+
+            // Document Thumbnails
+            val docs = listOfNotNull(
+                app.profilePhotoUrl?.let { "صورة السائق" to it },
+                app.idFrontUrl?.let { "البطاقة أمام" to it },
+                app.idBackUrl?.let { "البطاقة خلف" to it },
+                app.licenseUrl?.let { "الرخصة" to it },
+                app.criminalRecordUrl?.let { "الفيش" to it }
+            )
+            if (docs.isNotEmpty()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                    docs.forEach { (label, url) ->
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onPreviewDoc(label, url) }
+                        ) {
+                            AsyncImage(
+                                model = url,
+                                contentDescription = label,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(colors.subtleSurface)
+                            )
+                            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    value = colorInput,
+                    onValueChange = { colorInput = it },
+                    label = { Text("لون العربية") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = fleetInput,
+                    onValueChange = { fleetInput = it },
+                    label = { Text("رقم الشاتل") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                if (app.status != "approved") {
+                    ShuttleSecondaryButton(
+                        text = "رفض الطلب",
+                        onClick = onReject,
+                        enabled = !isMutating,
+                        modifier = Modifier.weight(0.8f)
+                    )
+                }
+                ShuttlePrimaryButton(
+                    text = if (app.status == "approved") "تحديث البيانات" else "موافقة وتفعيل",
+                    onClick = { onApprove(colorInput, fleetInput) },
+                    enabled = !isMutating,
+                    modifier = Modifier.weight(if (app.status == "approved") 1f else 1.4f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminFleetTab(
+    fleetDrivers: List<ShuttleDriver>,
+    applications: List<DriverApplication>,
+    nowMillis: Long,
+    searchQuery: String,
+    fleetFilter: String,
+    headerContent: @Composable () -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    val applicationsByUid = applications.associateBy { it.userId.ifBlank { it.id } }
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        headerContent()
+        if (fleetDrivers.isEmpty()) {
+            AdminEmptyStateCard("لا يوجد سائقون مسجلون في الأسطول بعد.")
+        } else {
+            val query = searchQuery.trim()
+            val visibleDrivers = fleetDrivers.filter { driver ->
+                val online = isDriverOnlineNow(driver, nowMillis)
+                val matchesFilter = when (fleetFilter) {
+                    "online" -> online
+                    "busy" -> online && driver.status == "busy"
+                    "offline" -> !online
+                    else -> true
+                }
+                val searchable = "${driver.fullName} ${driver.carNumber} ${driver.plateNumber} ${driver.phoneNumber}"
+                matchesFilter && (query.isBlank() || searchable.contains(query, ignoreCase = true))
+            }
+            if (visibleDrivers.isEmpty()) {
+                AdminEmptyStateCard("لا توجد نتائج مطابقة للبحث أو التصنيف المحدد.")
+            }
+            visibleDrivers.forEach { driver ->
+                val application = applicationsByUid[driver.userId.ifBlank { driver.id }]
+                val activationMillis = driver.approvedAt.takeIf { it > 0L }
+                    ?: application?.approvedAt?.takeIf { it > 0L }
+                    ?: application?.updatedAt?.toDate()?.time
+                val freshOnline = isDriverOnlineNow(driver, nowMillis)
+                val (statusLabel, statusColor) = when {
+                    !freshOnline -> "غير متصل" to colors.textSecondary
+                    driver.status == "busy" -> "في رحلة" to colors.accentBlue
+                    else -> "متاح" to colors.successAccent
+                }
+                val gateLabel = when (driver.currentGateId) {
+                    "gate_2" -> "طابور بوابة 2"
+                    "gate_3" -> "طابور بوابة 3"
+                    else -> "تجوال حر"
+                }
+                ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 16.dp, padding = 14.dp) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${driver.fullName} • عربية ${driver.carNumber}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                            Text("لوحة: ${driver.plateNumber} • ${driver.vehicleColor.ifBlank { driver.vehicleModel }}", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                            Text("$gateLabel • الركاب: ${driver.onboardPassengerCount}/4", style = MaterialTheme.typography.bodySmall, color = colors.accentBlue)
+                            if (activationMillis != null) {
+                                Text("تاريخ التفعيل: ${formatAdminDate(activationMillis)}", style = MaterialTheme.typography.bodySmall, color = colors.successAccent)
+                            }
+                            if (driver.updatedAt > 0L) {
+                                Text("آخر تحديث للموقع: ${formatAdminDate(driver.updatedAt)}", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(statusColor))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(statusLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = statusColor)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}
+
+private fun isDriverOnlineNow(driver: ShuttleDriver, nowMillis: Long): Boolean =
+    driver.status in setOf("available", "busy") &&
+        driver.updatedAt > 0L &&
+        nowMillis - driver.updatedAt in 0..60_000L
+
+private val cairoTimeZone: TimeZone = TimeZone.getTimeZone("Africa/Cairo")
+
+private fun formatAdminDate(timeMillis: Long): String =
+    SimpleDateFormat("dd/MM/yyyy - HH:mm", Locale.forLanguageTag("ar-EG")).apply {
+        timeZone = cairoTimeZone
+    }.format(Date(timeMillis))
+
+private fun formatCairoDayKey(timeMillis: Long): String =
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+        timeZone = cairoTimeZone
+    }.format(Date(timeMillis))
+
+private fun formatCairoDayLabel(dayKey: String): String {
+    val parsed = runCatching {
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = cairoTimeZone }.parse(dayKey)
+    }.getOrNull() ?: return dayKey
+    return SimpleDateFormat("EEEE dd/MM/yyyy", Locale.forLanguageTag("ar-EG")).apply {
+        timeZone = cairoTimeZone
+    }.format(parsed)
+}
+
+private fun formatDurationMmSs(seconds: Long): String {
+    val s = seconds.coerceAtLeast(0L)
+    return "%02d:%02d".format(s / 60L, s % 60L)
+}
+
+@Composable
+private fun AdminDriverGoalsTab(
+    fleetDrivers: List<ShuttleDriver>,
+    completedRidesState: UiState<List<RideBooking>>,
+    safetyRecordings: List<SafetyAudioRecording>,
+    goalSettings: DriverGoalSettings,
+    isMutating: Boolean,
+    dateRange: String,
+    headerContent: @Composable () -> Unit,
+    onUpdateGoals: (DriverGoalSettings) -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    var showEditGoalDialog by remember { mutableStateOf(false) }
+    var targetEgpDraft by remember(goalSettings.targetEarningsEgp) { mutableStateOf(goalSettings.targetEarningsEgp.toString()) }
+    var targetRidesDraft by remember(goalSettings.targetCompletedRides) { mutableStateOf(goalSettings.targetCompletedRides.toString()) }
+    var selectedDriver by remember { mutableStateOf<ShuttleDriver?>(null) }
+
+    val todayKey = remember { formatCairoDayKey(System.currentTimeMillis()) }
+    val sevenDaysAgoMillis = remember {
+        Calendar.getInstance(cairoTimeZone).apply { add(Calendar.DAY_OF_YEAR, -7) }.timeInMillis
+    }
+
+    if (showEditGoalDialog) {
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { showEditGoalDialog = false },
+            title = { Text("تعديل الهدف اليومي للسائقين", color = colors.headingInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = targetEgpDraft,
+                        onValueChange = { targetEgpDraft = it.filter(Char::isDigit).take(5) },
+                        label = { Text("المبلغ المستهدف يومياً (ج.م)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = targetRidesDraft,
+                        onValueChange = { targetRidesDraft = it.filter(Char::isDigit).take(3) },
+                        label = { Text("عدد الرحلات المستهدف يومياً") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating,
+                    onClick = {
+                        val egp = targetEgpDraft.toIntOrNull()?.coerceIn(50, 50_000) ?: goalSettings.targetEarningsEgp
+                        val rides = targetRidesDraft.toIntOrNull()?.coerceIn(1, 200) ?: goalSettings.targetCompletedRides
+                        showEditGoalDialog = false
+                        onUpdateGoals(DriverGoalSettings(targetEarningsEgp = egp, targetCompletedRides = rides))
+                    }
+                ) {
+                    Text("حفظ الهدف", color = colors.accentBlue)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditGoalDialog = false }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    selectedDriver?.let { driver ->
+        val allRides = (completedRidesState as? UiState.Success)?.data.orEmpty()
+        val driverRides = allRides.filter { it.driverId == driver.id }
+        val groupedByDay = driverRides.groupBy { ride ->
+            val ts = ride.updatedAt?.toDate()?.time ?: ride.createdAt?.toDate()?.time ?: System.currentTimeMillis()
+            formatCairoDayKey(ts)
+        }.toSortedMap(compareByDescending { it })
+        val driverRecordings = safetyRecordings.filter { rec ->
+            rec.driverId == driver.id || driverRides.any { it.id == rec.rideId }
+        }
+
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { selectedDriver = null },
+            title = { Text("${driver.fullName} • عربية ${driver.carNumber}", color = colors.headingInk) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(380.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    if (groupedByDay.isEmpty()) {
+                        Text("لا توجد رحلات مكتملة مسجلة لهذا السائق بعد.", color = colors.textSecondary)
+                    } else {
+                        groupedByDay.forEach { (dayKey, ridesInDay) ->
+                            val dayTotal = ridesInDay.sumOf { it.fareEgp }.toInt()
+                            ShuttleCard(containerColor = colors.blueTintSoft, borderColor = colors.blueBorder, cornerRadius = 14.dp, padding = 10.dp) {
+                                Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                                    Text(formatCairoDayLabel(dayKey), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                                    Text("$dayTotal ج.م (${ridesInDay.size})", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.accentBlue)
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                ridesInDay.forEach { r ->
+                                    val ts = r.updatedAt?.toDate()?.time ?: r.createdAt?.toDate()?.time
+                                    Text(
+                                        text = "• ${r.pickupName} ← ${r.destinationName} (${r.fareEgp.toInt()} ج.م${ts?.let { " • " + formatAdminDate(it).substringAfter(" - ") } ?: ""})",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (driverRecordings.isNotEmpty()) {
+                        Text("تسجيلات الأمان المرتبطة (${driverRecordings.size}):", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                        driverRecordings.forEach { rec ->
+                            val ts = rec.createdAt?.toDate()?.time
+                            Text(
+                                text = "• ${rec.pickupName.ifBlank { "رحلة" }} (${formatDurationMmSs(rec.durationSeconds)}) • ${if (rec.hasPlayableRemoteFile) "تم الرفع" else "غير مرفوع"}${ts?.let { " • " + formatAdminDate(it) } ?: ""}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.textSecondary
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { selectedDriver = null }) { Text("إغلاق") }
+            }
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        headerContent()
+        // Admin Daily Goal Config Card
+        ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.blueBorder, cornerRadius = 16.dp, padding = 14.dp) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("الهدف اليومي المعتمد (توقيت القاهرة)", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${goalSettings.targetEarningsEgp} ج.م يومياً • أو ${goalSettings.targetCompletedRides} رحلة مكتملة",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accentBlue
+                    )
+                }
+                Surface(
+                    onClick = { showEditGoalDialog = true },
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.blueTint
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                        Icon(Icons.Outlined.Edit, contentDescription = null, tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تعديل", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = colors.accentBlue)
+                    }
+                }
+            }
+        }
+
+        when (completedRidesState) {
+            is UiState.Loading -> {
+                ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 16.dp, padding = 20.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.fillMaxWidth()) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), color = colors.accentBlue, strokeWidth = 2.5.dp)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text("جاري حساب أرباح وأهداف السائقين...", color = colors.textSecondary)
+                    }
+                }
+            }
+            is UiState.Error -> {
+                ShuttleCard(containerColor = colors.errorSoft, borderColor = colors.errorAccent.copy(alpha = 0.25f), cornerRadius = 16.dp, padding = 14.dp) {
+                    Text(completedRidesState.message, color = colors.errorAccent, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            is UiState.Success -> {
+                val filteredRides = completedRidesState.data.filter { ride ->
+                    val ts = ride.updatedAt?.toDate()?.time ?: ride.createdAt?.toDate()?.time ?: 0L
+                    when (dateRange) {
+                        "today" -> ts > 0L && formatCairoDayKey(ts) == todayKey
+                        "week" -> ts >= sevenDaysAgoMillis
+                        else -> true
+                    }
+                }
+                if (fleetDrivers.isEmpty()) {
+                    AdminEmptyStateCard("لا يوجد سائقون مسجلون لعرض تقارير الأهداف.")
+                } else {
+                    fleetDrivers.forEach { driver ->
+                        val ridesForDriver = filteredRides.filter { it.driverId == driver.id }
+                        val earnings = ridesForDriver.sumOf { it.fareEgp }.toInt()
+                        val ridesCount = ridesForDriver.size
+                        val target = goalSettings.targetEarningsEgp.coerceAtLeast(1)
+                        val progress = (earnings.toFloat() / target.toFloat()).coerceIn(0f, 1f)
+                        val pct = ((earnings * 100f) / target).toInt().coerceAtMost(999)
+
+                        ShuttleCard(
+                            containerColor = colors.cardSurface,
+                            borderColor = colors.blueBorder.copy(alpha = 0.6f),
+                            cornerRadius = 16.dp,
+                            padding = 14.dp,
+                            modifier = Modifier.clickable { selectedDriver = driver }
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("${driver.fullName} • عربية ${driver.carNumber}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                                    Text("$ridesCount رحلة مكتملة • $earnings / $target ج.م", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (pct >= 100) colors.successSoft else colors.blueTint
+                                ) {
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (pct >= 100) colors.successAccent else colors.accentBlue,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = if (pct >= 100) colors.successAccent else colors.accentBlue,
+                                trackColor = colors.blueBorder.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(4.dp))
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text("اضغط لعرض التفاصيل حسب اليوم والرحلات", style = MaterialTheme.typography.labelSmall, color = colors.accentBlue)
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}
+
+@Composable
+private fun AdminTariffsTab(
+    tariffOverrides: Map<Int, Int>,
+    isMutating: Boolean,
+    searchQuery: String,
+    rideTypeFilter: String,
+    headerContent: @Composable () -> Unit,
+    onUpdateTariff: (OfficialTariffItem, Int) -> Unit
+) {
+    val colors = ShuttleTheme.colors
+    var editingItem by remember { mutableStateOf<OfficialTariffItem?>(null) }
+    var fareInput by remember { mutableStateOf("") }
+
+    if (editingItem != null) {
+        val target = editingItem!!
+        AlertDialog(
+            containerColor = colors.cardSurface,
+            onDismissRequest = { editingItem = null },
+            title = { Text("تعديل التعريفة", color = colors.headingInk) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(target.route, style = MaterialTheme.typography.bodyMedium, color = colors.headingInk)
+                    Text("السعر الحالي: ${tariffOverrides[target.number] ?: target.fareEgp} ج.م", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                    OutlinedTextField(
+                        value = fareInput,
+                        onValueChange = { if (it.all(Char::isDigit)) fareInput = it },
+                        label = { Text("السعر الجديد (ج.م)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text("أدخل سعراً من 5 إلى 500 جنيه. سيُحفظ التغيير مباشرة ويظهر للمستخدمين.", style = MaterialTheme.typography.bodySmall, color = colors.textSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !isMutating && (fareInput.toIntOrNull()?.let { it in 5..500 } == true),
+                    onClick = {
+                        val newFare = fareInput.toIntOrNull() ?: target.fareEgp
+                        editingItem = null
+                        onUpdateTariff(target, newFare)
+                    }
+                ) {
+                    Text("حفظ")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingItem = null }) { Text("إلغاء") }
+            }
+        )
+    }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
+    ) {
+        headerContent()
+        val modifiedCount = DreamlandCatalog.officialTariffList.count { item ->
+            tariffOverrides[item.number]?.let { it != item.fareEgp } == true
+        }
+        ShuttleCard(containerColor = colors.blueTint, borderColor = colors.blueBorder, cornerRadius = 18.dp, padding = 16.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("التعريفة الرسمية لدريم لاند", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                Text("${DreamlandCatalog.officialTariffList.size} مساراً • $modifiedCount تعريفة معدلة • التغييرات محفوظة ومزامنة", style = MaterialTheme.typography.bodySmall, color = colors.accentBlue)
+            }
+        }
+        val filteredItems = DreamlandCatalog.officialTariffList.filter { item ->
+            val matchesType = rideTypeFilter == "all" ||
+                (rideTypeFilter == "shared" && item.isShared) ||
+                (rideTypeFilter == "private" && !item.isShared)
+            matchesType && item.route.contains(searchQuery.trim(), ignoreCase = true)
+        }
+        if (filteredItems.isEmpty()) {
+            AdminEmptyStateCard("لا توجد مسارات تطابق البحث.")
+        }
+        filteredItems.forEach { item ->
+            val effectiveFare = tariffOverrides[item.number] ?: item.fareEgp
+            ShuttleCard(containerColor = colors.cardSurface, borderColor = colors.borderLight, cornerRadius = 16.dp, padding = 14.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${item.number}. ${item.route}", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(shape = RoundedCornerShape(8.dp), color = if (item.isShared) colors.successSoft else colors.blueTint) {
+                                Text(item.rideType, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = if (item.isShared) colors.successAccent else colors.accentBlue, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("$effectiveFare", style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold), color = colors.accentBlue)
+                            Text("جنيه مصري", style = MaterialTheme.typography.labelSmall, color = colors.textSecondary)
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Surface(
+                            onClick = {
+                                editingItem = item
+                                fareInput = effectiveFare.toString()
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.blueTintSoft,
+                            border = BorderStroke(1.dp, colors.blueBorder),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "تعديل", tint = colors.accentBlue, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("تعديل السعر", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.headingInk)
+                            }
+                        }
+                        if (tariffOverrides[item.number]?.let { it != item.fareEgp } == true) {
+                            Surface(
+                                onClick = { onUpdateTariff(item, item.fareEgp) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.subtleSurface,
+                                border = BorderStroke(1.dp, colors.borderLight),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("إرجاع السعر الرسمي", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = colors.textSecondary, modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.navigationBarsPadding())
+    }
+}

@@ -1,0 +1,109 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp"
+    android:height="110dp"
+    android:viewportWidth="160"
+    android:viewportHeight="110">
+
+    <!-- Soft ice-blue ground shadow -->
+    <path
+        android:fillColor="#EAF3FF"
+        android:pathData="M24,86 C24,81 136,81 136,86 C136,91 24,91 24,86 Z" />
+
+    <!-- Dotted route arc from car toward pin -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#56A5F8"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M86,44 Q105,28 122,36" />
+    <path
+        android:fillColor="#2879E8"
+        android:pathData="M93,38 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path
+        android:fillColor="#2879E8"
+        android:pathData="M106,33 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+    <path
+        android:fillColor="#2879E8"
+        android:pathData="M118,35 m-2,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0" />
+
+    <!-- Floating blue location pin -->
+    <path
+        android:fillColor="#2879E8"
+        android:strokeColor="#103B70"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="round"
+        android:pathData="M132,16 C125.9,16 121,20.9 121,27 C121,35.2 132,46 132,46 C132,46 143,35.2 143,27 C143,20.9 138.1,16 132,16 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M132,27 m-4,0 a4,4 0 1,0 8,0 a4,4 0 1,0 -8,0" />
+
+    <!-- Small sparkle stars -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#103B70"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M24,34 L24,42 M20,38 L28,38" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#56A5F8"
+        android:strokeWidth="1.8"
+        android:strokeLineCap="round"
+        android:pathData="M144,54 L144,60 M141,57 L147,57" />
+
+    <!-- Compact Suzuki S-Presso-style blue hatchback silhouette -->
+    <!-- Main car body -->
+    <path
+        android:fillColor="#2879E8"
+        android:strokeColor="#103B70"
+        android:strokeWidth="2.4"
+        android:strokeLineJoin="round"
+        android:pathData="M34,76 L34,58 C34,55 36,52 39,50 L49,38 C51,36 54,35 58,35 L83,35 C87,35 90,37 93,41 L101,51 L107,53 C111,54 113,57 113,61 L113,75 C113,77 111,78 109,78 L38,78 C35.5,78 34,77 34,76 Z" />
+
+    <!-- Subtle roof highlight -->
+    <path
+        android:fillColor="#56A5F8"
+        android:pathData="M53,38 L82,38 C85,38 87,39 88,41 L51,41 C51.5,39 52,38 53,38 Z" />
+
+    <!-- Windows -->
+    <path
+        android:fillColor="#EAF3FF"
+        android:strokeColor="#103B70"
+        android:strokeWidth="1.8"
+        android:strokeLineJoin="round"
+        android:pathData="M52,42 L68,42 L68,53 L45,53 Z" />
+    <path
+        android:fillColor="#EAF3FF"
+        android:strokeColor="#103B70"
+        android:strokeWidth="1.8"
+        android:strokeLineJoin="round"
+        android:pathData="M72,42 L84,42 L94,53 L72,53 Z" />
+
+    <!-- Lower dark bumper / cladding -->
+    <path
+        android:fillColor="#103B70"
+        android:pathData="M34,72 L113,72 L113,76 C113,77.5 111.5,78 109,78 L38,78 C35.5,78 34,77.5 34,76 Z" />
+
+    <!-- Headlight -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:strokeColor="#103B70"
+        android:strokeWidth="1.6"
+        android:pathData="M104,57 L111,57 C112,57 112.5,58 112.5,59 L112.5,62 C112.5,63 112,63.5 111,63.5 L104,63.5 Z" />
+
+    <!-- Front wheel -->
+    <path
+        android:fillColor="#103B70"
+        android:pathData="M95,78 m-10,0 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
+    <path
+        android:fillColor="#EAF3FF"
+        android:pathData="M95,78 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+
+    <!-- Rear wheel -->
+    <path
+        android:fillColor="#103B70"
+        android:pathData="M52,78 m-10,0 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0" />
+    <path
+        android:fillColor="#EAF3FF"
+        android:pathData="M52,78 m-4.5,0 a4.5,4.5 0 1,0 9,0 a4.5,4.5 0 1,0 -9,0" />
+</vector>

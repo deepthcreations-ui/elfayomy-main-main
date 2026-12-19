@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "elfayomy-shuttle-auth",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-14",
+  "observability": {
+    "enabled": true
+  },
+  "workers_dev": true
+}

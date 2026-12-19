@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "510956421373",
+    "firebase_url": "https://elfayomy-8a5b1-default-rtdb.firebaseio.com",
+    "project_id": "elfayomy-8a5b1",
+    "storage_bucket": "elfayomy-8a5b1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:510956421373:android:77bddf587f47f6481b3e94",
+        "android_client_info": {
+          "package_name": "com.elfayomy.shuttle"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "510956421373-inh4anm7sujsrtakkiv447m68bnbadie.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.elfayomy.shuttle",
+            "certificate_hash": "efd1b1c0ac161547826034565530af310f081d88"
+          }
+        },
+        {
+          "client_id": "510956421373-eve4r5c799a76h1e07sotci3r9ii1m95.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBbGiLnfqUyCqsnVVKWOMD5eLENhTOw56A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "510956421373-eve4r5c799a76h1e07sotci3r9ii1m95.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

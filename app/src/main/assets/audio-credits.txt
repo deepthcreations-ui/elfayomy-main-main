@@ -1,0 +1,17 @@
+Sound cues bundled in the Fayoumi Transport Android app
+
+Provided by the app owner (D:\elfayomy-main\sounds):
+- sfx_cancel_order.wav: cancel the order.wav
+- sfx_order_placed.wav: plase order طلب الرحلة.wav
+- sfx_welcome.mp3: the welcom screen.mp3
+- sfx_driver_arrived.wav: وصول العربية للراكب.wav
+
+Welcome splash video:
+- welcome_splash.mp4: supplied by the app owner from D:\elfayomy-main\welcom screen\make_the_text_write_080da55d.mp4. Its embedded audio is muted in-app so the supplied welcome MP3 plays without doubling.
+
+Mixkit Sound Effects Free License (commercial and non-commercial use):
+- sfx_new_ride.mp3: "Message pop alert", https://mixkit.co/free-sound-effects/alerts/
+- sfx_ride_assigned.mp3: "Positive notification", https://mixkit.co/free-sound-effects/notification/
+
+Downloaded from Mixkit official preview assets on 2026-12-14. License reference:
+https://mixkit.co/license/modal/sfxFree/

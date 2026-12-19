@@ -1,0 +1,6 @@
+{
+  "name": "الفيومي ترانسبورت",
+  "description": "تطبيق الفيومي ترانسبورت لطلب الرحلات والتنقل الذكي بواجهة عربية متكاملة",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,8 @@
+<resources>
+    <string name="driver_location_channel_name">تحديث موقع السائق</string>
+    <string name="driver_location_channel_description">إشعار مستمر أثناء إتاحة السائق للعمل أو تنفيذ رحلة.</string>
+    <string name="driver_location_notification_title">موقعك مفعّل للعمل</string>
+    <string name="driver_location_notification_text">يتم تحديث موقعك أثناء استقبال الرحلات أو تنفيذ رحلة نشطة. أوقف التوفر من التطبيق لإنهاء التحديث.</string>
+    <string name="app_name">الفيومي ترانسبورت</string>
+    <string name="mapbox_access_token" translatable="false">pk.eyJ1IjoieW91c2VmdGhlcHJvZ3JhbWVyIiwiYSI6ImNteG1hZ2MzZTBtM2szNXNhdnY4ZWh3bnMifQ.KEW4ZbCN-c8YRd8C1KyvAg</string>
+</resources>

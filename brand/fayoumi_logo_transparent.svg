@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="1024" height="1024">
+  <!-- Version 1: Fayoumi Shuttle Brand Mark (Transparent Background, No Text) -->
+  <!-- Soft ice-blue ambient aura behind phone -->
+  <circle cx="52" cy="55" r="36" fill="#EAF3FF" opacity="0.85"/>
+
+  <!-- Smartphone body -->
+  <rect x="27" y="18" width="44" height="70" rx="8" fill="#FFFFFF" stroke="#103B70" stroke-width="3.2" stroke-linejoin="round"/>
+  <!-- Top notch / speaker -->
+  <rect x="42" y="21.5" width="14" height="3.2" rx="1.6" fill="#103B70"/>
+
+  <!-- Winding route inside phone -->
+  <path d="M35 84 C31 74, 57 70, 55 59 C54 53, 47 52, 49 47"
+        fill="none" stroke="#EAF3FF" stroke-width="10" stroke-linecap="round"/>
+  <path d="M35 84 C31 74, 57 70, 55 59 C54 53, 47 52, 49 47"
+        fill="none" stroke="#2879E8" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="3.5 3.5"/>
+
+  <!-- Location Pin -->
+  <path d="M49 28 C43.5 28 39 32.5 39 38 C39 44.8 49 52 49 52 C49 52 59 44.8 59 38 C59 32.5 54.5 28 49 28 Z"
+        fill="#2879E8" stroke="#103B70" stroke-width="2.6" stroke-linejoin="round"/>
+  <circle cx="49" cy="38" r="3.6" fill="#FFFFFF"/>
+
+  <!-- Compact Blue Fayoumi Car (Suzuki S-Presso inspired, simplified for icon clarity, no brand emblem) -->
+  <!-- Ground shadow -->
+  <ellipse cx="66" cy="83" rx="20" ry="3.2" fill="#103B70" opacity="0.18"/>
+
+  <!-- Car body -->
+  <path d="M46 78 L46 66 C46 63 47.5 60 50 57.5 L55 50.5 C56.5 48.5 59 47.5 62 47.5 L73 47.5 C76 47.5 78.5 49 80 51.5 L83.5 58 L86 59.5 C88 60.5 89 62.5 89 65 L89 77 C89 78.5 88 79.5 86.5 79.5 L48.5 79.5 C47 79.5 46 78.5 46 78 Z"
+        fill="#2879E8" stroke="#103B70" stroke-width="2.6" stroke-linejoin="round"/>
+
+  <!-- Roof highlight -->
+  <path d="M58 50 L72.5 50 C74 50 75 50.8 75.8 52 L56.5 52 C57 50.8 57.4 50 58 50 Z"
+        fill="#56A5F8"/>
+
+  <!-- Windshield & side window -->
+  <path d="M55.5 53 L64 53 L64 60 L51 60 Z" fill="#EAF3FF" stroke="#103B70" stroke-width="1.8" stroke-linejoin="round"/>
+  <path d="M67 53 L75.5 53 L80.5 60 L67 60 Z" fill="#EAF3FF" stroke="#103B70" stroke-width="1.8" stroke-linejoin="round"/>
+
+  <!-- Lower bumper cladding -->
+  <path d="M46 74 L89 74 L89 77.5 C89 78.8 88 79.5 86.5 79.5 L48.5 79.5 C47 79.5 46 78.8 46 77.5 Z"
+        fill="#103B70"/>
+
+  <!-- Headlight -->
+  <rect x="82.5" y="62.5" width="5.5" height="4" rx="1.2" fill="#FFFFFF" stroke="#103B70" stroke-width="1.4"/>
+
+  <!-- Wheels -->
+  <circle cx="55.5" cy="79.5" r="5.5" fill="#103B70"/>
+  <circle cx="55.5" cy="79.5" r="2.4" fill="#FFFFFF"/>
+  <circle cx="79.5" cy="79.5" r="5.5" fill="#103B70"/>
+  <circle cx="79.5" cy="79.5" r="2.4" fill="#FFFFFF"/>
+</svg>

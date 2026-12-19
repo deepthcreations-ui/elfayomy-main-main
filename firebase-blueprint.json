@@ -1,0 +1,355 @@
+{
+  "entities": {
+    "ResidentProfile": {
+      "title": "ResidentProfile",
+      "description": "Authenticated resident profile and preferences for Al-Fayoumi Shuttle",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching document ID"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Resident display name"
+        },
+        "email": {
+          "type": "string",
+          "description": "Google account email"
+        },
+        "phoneNumber": {
+          "type": "string",
+          "description": "Resident phone number"
+        },
+        "phoneVerified": {
+          "type": "boolean",
+          "description": "Whether phone verification was completed"
+        },
+        "city": {
+          "type": "string",
+          "description": "Selected operating city"
+        },
+        "rating": {
+          "type": "number",
+          "description": "Real resident rating when available"
+        },
+        "totalTrips": {
+          "type": "integer",
+          "description": "Completed trip count"
+        },
+        "passkeyEnabled": {
+          "type": "boolean",
+          "description": "Whether quick sign-in / passkey preference is enabled"
+        },
+        "driverModeActive": {
+          "type": "boolean",
+          "description": "Whether driver mode toggle is active"
+        },
+        "emergencyContactName": {
+          "type": "string",
+          "description": "Emergency contact name"
+        },
+        "emergencyContactPhone": {
+          "type": "string",
+          "description": "Emergency contact phone number"
+        },
+        "notificationsEnabled": {
+          "type": "boolean",
+          "description": "Notification preference"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "phoneVerified",
+        "city",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RideBooking": {
+      "title": "RideBooking",
+      "description": "Resident shuttle ride request and history record",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID"
+        },
+        "pickupName": {
+          "type": "string",
+          "description": "Pickup location Arabic label"
+        },
+        "pickupLat": {
+          "type": "number",
+          "description": "Pickup latitude"
+        },
+        "pickupLng": {
+          "type": "number",
+          "description": "Pickup longitude"
+        },
+        "destinationName": {
+          "type": "string",
+          "description": "Destination Arabic label"
+        },
+        "destinationLat": {
+          "type": "number",
+          "description": "Destination latitude"
+        },
+        "destinationLng": {
+          "type": "number",
+          "description": "Destination longitude"
+        },
+        "distanceKm": {
+          "type": "number",
+          "description": "Estimated distance in km"
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Estimated travel time in minutes"
+        },
+        "fareEgp": {
+          "type": "number",
+          "description": "Estimated or final fare in EGP"
+        },
+        "vehicleType": {
+          "type": "string",
+          "enum": ["shuttle", "comfort", "express"],
+          "description": "Selected shuttle tier"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["searching", "assigned", "in_progress", "completed", "cancelled"],
+          "description": "Current ride lifecycle status"
+        },
+        "driverName": {
+          "type": "string",
+          "description": "Assigned driver name"
+        },
+        "vehiclePlate": {
+          "type": "string",
+          "description": "Assigned vehicle plate number"
+        },
+        "vehicleModel": {
+          "type": "string",
+          "description": "Assigned vehicle model"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "pickupName",
+        "pickupLat",
+        "pickupLng",
+        "destinationName",
+        "destinationLat",
+        "destinationLng",
+        "distanceKm",
+        "durationMinutes",
+        "fareEgp",
+        "vehicleType",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedAddress": {
+      "title": "SavedAddress",
+      "description": "Resident saved places (home, work, favorite, custom)",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID"
+        },
+        "label": {
+          "type": "string",
+          "description": "Short label"
+        },
+        "addressText": {
+          "type": "string",
+          "description": "Full Arabic address description"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["home", "work", "favorite", "custom"],
+          "description": "Address category"
+        },
+        "latitude": {
+          "type": "number",
+          "description": "Latitude coordinate"
+        },
+        "longitude": {
+          "type": "number",
+          "description": "Longitude coordinate"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "addressText",
+        "category",
+        "latitude",
+        "longitude",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ResidentNotification": {
+      "title": "ResidentNotification",
+      "description": "User-scoped ride and safety notifications",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID"
+        },
+        "title": {
+          "type": "string",
+          "description": "Notification title"
+        },
+        "body": {
+          "type": "string",
+          "description": "Notification details"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["ride", "safety", "system"],
+          "description": "Notification category"
+        },
+        "read": {
+          "type": "boolean",
+          "description": "Read status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "body",
+        "category",
+        "read",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Safety and support inquiries submitted by resident",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID"
+        },
+        "subject": {
+          "type": "string",
+          "description": "Ticket subject"
+        },
+        "message": {
+          "type": "string",
+          "description": "Ticket message body"
+        },
+        "category": {
+          "type": "string",
+          "enum": ["safety", "trip", "account", "other"],
+          "description": "Support category"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved"],
+          "description": "Ticket status"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp"
+        }
+      },
+      "required": [
+        "userId",
+        "subject",
+        "message",
+        "category",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ResidentProfile"
+      },
+      "description": "Resident profile and safety preferences"
+    },
+    "/users/{userId}/rides/{rideId}": {
+      "schema": {
+        "$ref": "#/entities/RideBooking"
+      },
+      "description": "Resident ride requests and history"
+    },
+    "/users/{userId}/addresses/{addressId}": {
+      "schema": {
+        "$ref": "#/entities/SavedAddress"
+      },
+      "description": "Resident saved addresses"
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": {
+        "$ref": "#/entities/ResidentNotification"
+      },
+      "description": "Resident notifications"
+    },
+    "/users/{userId}/supportTickets/{ticketId}": {
+      "schema": {
+        "$ref": "#/entities/SupportTicket"
+      },
+      "description": "Resident support and safety inquiries"
+    }
+  }
+}
